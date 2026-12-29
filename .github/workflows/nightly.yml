@@ -1,0 +1,174 @@
+name: BMI Assistant nightly
+
+on:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "0 0 1 * *"
+      timezone: "Asia/Taipei"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: bmi-assistant-nightly
+  cancel-in-progress: false
+
+jobs:
+  nightly:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    env:
+      BUILD_MODE: ${{ secrets.KEYSTORE_BASE64 != '' && secrets.STORE_PASSWORD != '' && secrets.KEY_PASSWORD != '' && 'release' || 'debug' }}
+      BUILD_TOOLS: "36.0.0"
+      MIN_SDK: "24"
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: gradle
+
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
+        with:
+          packages: "platform-tools platforms;android-36.1 build-tools;${{ env.BUILD_TOOLS }}"
+
+      - name: Run unit tests and lint
+        run: ./gradlew --no-daemon :app:testDebugUnitTest :app:lintDebug
+
+      - name: Prepare debug keystore
+        if: env.BUILD_MODE == 'debug'
+        env:
+          DEBUG_PASSWORD: android
+        run: |
+          echo "::warning::Release signing secrets are incomplete. Building a debug APK."
+          umask 077
+          if [[ -s debug.keystore.base64 ]]; then
+            tr -d '[:space:]' < debug.keystore.base64 | base64 --decode > debug.keystore
+            test -s debug.keystore
+          else
+            keytool -genkeypair -keystore debug.keystore -storetype JKS \
+              -storepass:env DEBUG_PASSWORD -keypass:env DEBUG_PASSWORD \
+              -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
+      - name: Assemble APK
+        run: |
+          echo "$ANDROID_HOME/build-tools/$BUILD_TOOLS" >> "$GITHUB_PATH"
+          apk_name="BMIAssistant-$BUILD_MODE.apk"
+          echo "APK_NAME=$apk_name" >> "$GITHUB_ENV"
+          mkdir -p dist
+          if [[ "$BUILD_MODE" == release ]]; then
+            # Keep signing secrets out of Gradle and its caches.
+            ./gradlew --no-daemon :app:assembleRelease
+          else
+            ./gradlew --no-daemon :app:assembleDebug
+            cp app/build/outputs/apk/debug/app-debug.apk "dist/$apk_name"
+          fi
+
+      - name: Restore temporary release keystore
+        if: env.BUILD_MODE == 'release'
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+        run: |
+          umask 077
+          mkdir -p "$RUNNER_TEMP/signing"
+          keystore="$RUNNER_TEMP/signing/release.jks"
+          printf '%s' "$KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > "$keystore"
+          unset KEYSTORE_BASE64
+          test -s "$keystore"
+          if [[ "${KEY_ALIAS:-upload}" != upload ]]; then
+            keytool -changealias -keystore "$keystore" -alias "$KEY_ALIAS" -destalias upload \
+              -storepass:env STORE_PASSWORD -keypass:env KEY_PASSWORD
+          fi
+          chmod 600 "$keystore"
+          echo "KEYSTORE_PATH=$keystore" >> "$GITHUB_ENV"
+
+      - name: Sign release APK
+        if: env.BUILD_MODE == 'release'
+        env:
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          apksigner sign --ks "$KEYSTORE_PATH" --ks-key-alias upload \
+            --ks-pass env:STORE_PASSWORD --key-pass env:KEY_PASSWORD \
+            --v1-signing-enabled true --v2-signing-enabled true \
+            --v3-signing-enabled true --v4-signing-enabled false \
+            --out "dist/$APK_NAME" app/build/outputs/apk/release/app-release-unsigned.apk
+          rm -f -- "$KEYSTORE_PATH"
+
+      - name: Verify APK and generate checksum
+        working-directory: dist
+        run: |
+          zipalign -c -P 16 4 "$APK_NAME"
+          apksigner verify --verbose --min-sdk-version "$MIN_SDK" --print-certs "$APK_NAME"
+          aapt2 dump badging "$APK_NAME"
+          if [[ "$BUILD_MODE" == release ]]; then
+            # API 24+ skips v1 verification. Include API 23 to check all three schemes.
+            schemes=$(apksigner verify --verbose --min-sdk-version 23 "$APK_NAME")
+            for version in 1 2 3; do
+              grep -E "^Verified using v$version scheme .*: true$" <<< "$schemes"
+            done
+          fi
+          sha256sum "$APK_NAME" > "$APK_NAME.sha256"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: BMIAssistant-${{ env.BUILD_MODE }}
+          path: |
+            dist/${{ env.APK_NAME }}
+            dist/${{ env.APK_NAME }}.sha256
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish nightly prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        working-directory: dist
+        run: |
+          repo="repos/$GITHUB_REPOSITORY"
+          # Editing a release's target does not move an existing tag.
+          current=$(gh api "$repo/git/matching-refs/tags/nightly" \
+            --jq '.[] | select(.ref == "refs/tags/nightly") | .object.sha')
+          if [[ -z "$current" ]]; then
+            gh api --method POST "$repo/git/refs" -f ref=refs/tags/nightly -f sha="$GITHUB_SHA" --silent
+          elif [[ "$current" != "$GITHUB_SHA" ]]; then
+            gh api --method PATCH "$repo/git/refs/tags/nightly" -f sha="$GITHUB_SHA" -F force=true --silent
+          fi
+
+          built_at=$(TZ=Asia/Taipei date '+%Y-%m-%d %H:%M:%S %z')
+          notes=$(printf -- '- Built: %s (Asia/Taipei)\n- Mode: %s\n- Branch: %s\n- Commit: %s' \
+            "$built_at" "$BUILD_MODE" "$GITHUB_REF_NAME" "${GITHUB_SHA:0:7}")
+          options=(--title "BMI Assistant Nightly" --target "$GITHUB_SHA" --prerelease --notes "$notes")
+          if assets=$(gh release view nightly --json assets --jq '.assets[].name' 2>/dev/null); then
+            gh release upload nightly "$APK_NAME" "$APK_NAME.sha256" --clobber
+            gh release edit nightly "${options[@]}" --draft=false
+            # Only retire old Android assets after the new pair has uploaded.
+            while IFS= read -r asset; do
+              case "$asset" in
+                "$APK_NAME"|"$APK_NAME.sha256") continue ;;
+                *.apk|*.sha256|*.apk.idsig) gh release delete-asset nightly --yes -- "$asset" ;;
+              esac
+            done <<< "$assets"
+          else
+            gh release create nightly "$APK_NAME" "$APK_NAME.sha256" --verify-tag "${options[@]}"
+          fi
+
+      - name: Remove temporary signing files
+        if: always()
+        run: |
+          rm -rf -- "${RUNNER_TEMP:?}/signing"
+          rm -f -- debug.keystore
