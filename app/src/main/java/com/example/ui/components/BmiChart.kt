@@ -1,6 +1,5 @@
 package com.example.ui.components
 
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -8,20 +7,24 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.KeyboardArrowLeft
-import androidx.compose.material.icons.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.ExperimentalTextApi
-import androidx.compose.ui.text.TextMeasurer
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.drawText
@@ -30,21 +33,13 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.saveable.Saver
+import com.example.ui.Measurement
+import com.example.ui.oneDecimal
 import com.example.data.database.WeightLog
 import com.example.ui.theme.CreamAccentGold
 import com.example.ui.theme.CreamSecondary
 import java.text.SimpleDateFormat
 import java.util.*
-
-enum class ChartPeriod {
-    WEEK, MONTH, YEAR
-}
-
-data class DrawnPoint(
-    val offset: Offset,
-    val log: WeightLog
-)
 
 @OptIn(ExperimentalTextApi::class)
 @Composable
@@ -63,83 +58,18 @@ fun BmiChart(
 
     val t = { key: String -> com.example.ui.components.Localization.get(key, language) }
     val isEn = language.startsWith("en", ignoreCase = true)
-    val density = LocalDensity.current
-
-    // Convert logs' weights inside chart context
-    val displayLogs = remember(logs, isMetric) {
-        logs.map { log ->
-            val displayWeight = if (isMetric) log.weightKg else log.weightKg * 2.20462
-            log.copy(weightKg = displayWeight)
-        }
+    val range = remember(viewingDate, selectedPeriod, weekStartDay) {
+        ChartRange(viewingDate, selectedPeriod, weekStartDay)
     }
-    // Convert target weight
-    val displayTarget = if (isMetric) targetWeight else targetWeight * 2.20462
-    val weightUnit = if (isMetric) "kg" else "lb"
+    val points = remember(logs, range) { range.points(logs) }
+    val ticks = remember(range, language) { range.ticks(language) }
 
-    // 1. Calculate historical range boundaries
-    val (startBound, endBound) = remember(viewingDate, selectedPeriod, weekStartDay) {
-        val cal = Calendar.getInstance()
-        cal.timeInMillis = viewingDate
-
-        // Normalize time to start of day
-        cal.set(Calendar.HOUR_OF_DAY, 0)
-        cal.set(Calendar.MINUTE, 0)
-        cal.set(Calendar.SECOND, 0)
-        cal.set(Calendar.MILLISECOND, 0)
-
-        when (selectedPeriod) {
-            ChartPeriod.WEEK -> {
-                val currentDayOfWeek = cal.get(Calendar.DAY_OF_WEEK) // Sunday=1, Monday=2
-                val diff = if (currentDayOfWeek >= weekStartDay) {
-                    currentDayOfWeek - weekStartDay
-                } else {
-                    7 - (weekStartDay - currentDayOfWeek)
-                }
-                cal.add(Calendar.DAY_OF_YEAR, -diff)
-                val start = cal.timeInMillis
-
-                cal.add(Calendar.DAY_OF_YEAR, 6)
-                cal.set(Calendar.HOUR_OF_DAY, 23)
-                cal.set(Calendar.MINUTE, 59)
-                cal.set(Calendar.SECOND, 59)
-                cal.set(Calendar.MILLISECOND, 999)
-                val end = cal.timeInMillis
-                Pair(start, end)
-            }
-            ChartPeriod.MONTH -> {
-                cal.set(Calendar.DAY_OF_MONTH, 1)
-                val start = cal.timeInMillis
-
-                cal.set(Calendar.DAY_OF_MONTH, cal.getActualMaximum(Calendar.DAY_OF_MONTH))
-                cal.set(Calendar.HOUR_OF_DAY, 23)
-                cal.set(Calendar.MINUTE, 59)
-                cal.set(Calendar.SECOND, 59)
-                cal.set(Calendar.MILLISECOND, 999)
-                val end = cal.timeInMillis
-                Pair(start, end)
-            }
-            ChartPeriod.YEAR -> {
-                cal.set(Calendar.DAY_OF_YEAR, 1)
-                val start = cal.timeInMillis
-
-                cal.set(Calendar.DAY_OF_YEAR, cal.getActualMaximum(Calendar.DAY_OF_YEAR))
-                cal.set(Calendar.HOUR_OF_DAY, 23)
-                cal.set(Calendar.MINUTE, 59)
-                cal.set(Calendar.SECOND, 59)
-                cal.set(Calendar.MILLISECOND, 999)
-                val end = cal.timeInMillis
-                Pair(start, end)
-            }
-        }
+    fun shiftPeriod(direction: Int) {
+        viewingDate = Calendar.getInstance().apply {
+            timeInMillis = viewingDate
+            add(selectedPeriod.field, direction)
+        }.timeInMillis
     }
-
-    // Filter logs inside current active range
-    val filteredLogs = remember(displayLogs, startBound, endBound) {
-        displayLogs.filter { it.timestamp in startBound..endBound }.sortedBy { it.timestamp }
-    }
-
-    // Keep track of point locations to support double-click callback detection
-    val drawnPoints = remember { mutableListOf<DrawnPoint>() }
 
     Card(
         modifier = modifier.fillMaxWidth(),
@@ -162,7 +92,7 @@ fun BmiChart(
                     .padding(4.dp),
                 horizontalArrangement = Arrangement.SpaceEvenly
             ) {
-                ChartPeriod.values().forEach { period ->
+                ChartPeriod.entries.forEach { period ->
                     val label = when (period) {
                         ChartPeriod.WEEK -> t("chart_week")
                         ChartPeriod.MONTH -> t("chart_month")
@@ -176,7 +106,7 @@ fun BmiChart(
                             contentColor = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
                         ),
                         shape = RoundedCornerShape(12.dp),
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp),
                         modifier = Modifier
                             .weight(1f)
                             .height(36.dp)
@@ -198,29 +128,20 @@ fun BmiChart(
             ) {
                 // Arrow Left (Previous Range)
                 IconButton(
-                    onClick = {
-                        val cal = Calendar.getInstance()
-                        cal.timeInMillis = viewingDate
-                        when (selectedPeriod) {
-                            ChartPeriod.WEEK -> cal.add(Calendar.WEEK_OF_YEAR, -1)
-                            ChartPeriod.MONTH -> cal.add(Calendar.MONTH, -1)
-                            ChartPeriod.YEAR -> cal.add(Calendar.YEAR, -1)
-                        }
-                        viewingDate = cal.timeInMillis
-                    },
+                    onClick = { shiftPeriod(-1) },
                     modifier = Modifier.size(36.dp)
                 ) {
                     Icon(
-                        imageVector = Icons.Default.KeyboardArrowLeft,
-                        contentDescription = "Previous Range",
+                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                        contentDescription = t("chart_previous"),
                         tint = MaterialTheme.colorScheme.primary
                     )
                 }
 
                 // Range Label (Middle Text Label)
-                val periodLabel = remember(startBound, endBound, selectedPeriod, language) {
-                    val startCal = Calendar.getInstance().apply { timeInMillis = startBound }
-                    val endCal = Calendar.getInstance().apply { timeInMillis = endBound }
+                val periodLabel = remember(range, language) {
+                    val startCal = Calendar.getInstance().apply { timeInMillis = range.start }
+                    val endCal = Calendar.getInstance().apply { timeInMillis = range.endExclusive - 1 }
 
                     val dfMd = SimpleDateFormat("MM/dd", Locale.getDefault())
                     val dfYm = SimpleDateFormat("yyyy/MM", Locale.getDefault())
@@ -228,7 +149,7 @@ fun BmiChart(
 
                     when (selectedPeriod) {
                         ChartPeriod.WEEK -> {
-                            val weekOfYear = startCal.get(Calendar.WEEK_OF_YEAR)
+                            val weekOfYear = range.weekNumber
                             val startStr = dfMd.format(startCal.time)
                             val endStr = dfMd.format(endCal.time)
                             if (isEn) "Week $weekOfYear: $startStr - $endStr" else "第${weekOfYear}週 ${startStr}到${endStr}"
@@ -253,21 +174,12 @@ fun BmiChart(
 
                 // Arrow Right (Next Range)
                 IconButton(
-                    onClick = {
-                        val cal = Calendar.getInstance()
-                        cal.timeInMillis = viewingDate
-                        when (selectedPeriod) {
-                            ChartPeriod.WEEK -> cal.add(Calendar.WEEK_OF_YEAR, 1)
-                            ChartPeriod.MONTH -> cal.add(Calendar.MONTH, 1)
-                            ChartPeriod.YEAR -> cal.add(Calendar.YEAR, 1)
-                        }
-                        viewingDate = cal.timeInMillis
-                    },
+                    onClick = { shiftPeriod(1) },
                     modifier = Modifier.size(36.dp)
                 ) {
                     Icon(
-                        imageVector = Icons.Default.KeyboardArrowRight,
-                        contentDescription = "Next Range",
+                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                        contentDescription = t("chart_next"),
                         tint = MaterialTheme.colorScheme.primary
                     )
                 }
@@ -295,7 +207,7 @@ fun BmiChart(
 
             Spacer(modifier = Modifier.height(14.dp))
 
-            if (filteredLogs.isEmpty() && selectedPeriod != ChartPeriod.WEEK && selectedPeriod != ChartPeriod.MONTH) {
+            if (points.isEmpty() && selectedPeriod == ChartPeriod.YEAR) {
                 // Return empty state inside chart for YEAR if empty
                 Column(
                     modifier = Modifier
@@ -325,463 +237,164 @@ fun BmiChart(
                     )
                 }
             } else {
-                // Render custom chart Canvas
-                val primaryColor = MaterialTheme.colorScheme.primary
-                val gridColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)
-                val targetLineColor = CreamAccentGold
-                val textColor = MaterialTheme.colorScheme.onSurface
-                val textMeasurer = rememberTextMeasurer()
-
-                // Calculate weights for Y-scaling
-                // For Year, we compute weekly averages first to determine limits
-                val yearCal = Calendar.getInstance()
-                val weekAveragesList = remember(filteredLogs, selectedPeriod) {
-                    if (selectedPeriod != ChartPeriod.YEAR) emptyList() else {
-                        val weekSum = DoubleArray(54)
-                        val weekCount = IntArray(54)
-                        filteredLogs.forEach { log ->
-                            yearCal.timeInMillis = log.timestamp
-                            val wk = yearCal.get(Calendar.WEEK_OF_YEAR)
-                            if (wk in 1..53) {
-                                weekSum[wk] += log.weightKg
-                                weekCount[wk] += 1
-                            }
-                        }
-                        val avgs = mutableListOf<Double>()
-                        for (w in 1..53) {
-                            if (weekCount[w] > 0) avgs.add(weekSum[w] / weekCount[w])
-                        }
-                        avgs
-                    }
-                }
-
-                val scale = remember(filteredLogs, selectedPeriod, weekAveragesList, displayTarget) {
-                    val weights = when (selectedPeriod) {
-                        ChartPeriod.WEEK, ChartPeriod.MONTH -> filteredLogs.map { it.weightKg }
-                        ChartPeriod.YEAR -> weekAveragesList
-                    }
-                    val maxW = (weights + displayTarget).maxOrNull() ?: 100.0
-                    val minW = (weights + displayTarget).minOrNull() ?: 50.0
-
-                    val rangeBuffer = if (maxW == minW) 10.0 else (maxW - minW) * 0.15
-                    val minYVal = maxOf(0.0, minW - rangeBuffer)
-                    val maxYVal = maxW + rangeBuffer
-                    val range = if (maxYVal == minYVal) 1.0 else (maxYVal - minYVal)
-                    Triple(minYVal, maxYVal, range)
-                }
-                val minY = scale.first
-                val maxY = scale.second
-                val valueRange = scale.third
-
-                // Define gesture modifier
-                val hitModifier = if (selectedPeriod == ChartPeriod.YEAR || onLogDoubleClicked == null) {
-                    Modifier
-                } else {
-                    Modifier.pointerInput(selectedPeriod, logs) {
-                        detectTapGestures(
-                            onDoubleTap = { pressOffset ->
-                                val thresholdPx = with(density) { 28.dp.toPx() }
-                                val hit = drawnPoints.minByOrNull { point ->
-                                    val dx = point.offset.x - pressOffset.x
-                                    val dy = point.offset.y - pressOffset.y
-                                    dx * dx + dy * dy
-                                }
-                                if (hit != null) {
-                                    val dist = Math.sqrt(((hit.offset.x - pressOffset.x) * (hit.offset.x - pressOffset.x) + (hit.offset.y - pressOffset.y) * (hit.offset.y - pressOffset.y)).toDouble())
-                                    if (dist <= thresholdPx) {
-                                        // Find corresponding original WeightLog in original logs list
-                                        // Translate copy weight back to original
-                                        val originalLog = logs.find { it.timestamp == hit.log.timestamp }
-                                        if (originalLog != null) {
-                                            onLogDoubleClicked(originalLog)
-                                        }
-                                    }
-                                }
-                            }
-                        )
-                    }
-                }
-
-                Canvas(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(180.dp)
-                        .padding(horizontal = 8.dp)
-                        .then(hitModifier)
-                ) {
-                    val width = size.width
-                    val height = size.height
-
-                    val paddingLeft = 75f
-                    val paddingRight = 30f
-                    val paddingTop = 40f
-                    val paddingBottom = 55f
-
-                    val graphWidth = width - paddingLeft - paddingRight
-                    val graphHeight = height - paddingTop - paddingBottom
-
-                    // Clear drawn points helper map inside canvas calculation
-                    drawnPoints.clear()
-
-                    fun getY(weight: Double): Float {
-                        val ratio = (weight - minY) / valueRange
-                        return (paddingTop + graphHeight - (ratio * graphHeight)).toFloat()
-                    }
-
-                    // 1. Draw 3 horizontal helper grid lines
-                    val gridLinesCount = 3
-                    for (i in 0..gridLinesCount) {
-                        val gridValue = minY + (valueRange * i / gridLinesCount)
-                        val gridY = getY(gridValue)
-
-                        drawLine(
-                            color = gridColor,
-                            start = Offset(paddingLeft, gridY),
-                            end = Offset(width - paddingRight, gridY),
-                            strokeWidth = 2f
-                        )
-
-                        val textString = String.format(Locale.getDefault(), "%.1f", gridValue) + weightUnit
-                        drawText(
-                            textMeasurer = textMeasurer,
-                            text = textString,
-                            topLeft = Offset(5f, gridY - 18f),
-                            style = TextStyle(
-                                color = textColor.copy(alpha = 0.5f),
-                                fontSize = 10.sp
-                            )
-                        )
-                    }
-
-                    // 2. Draw Dash Target weight Line
-                    if (displayTarget > 0) {
-                        val targetY = getY(displayTarget)
-                        drawLine(
-                            color = targetLineColor,
-                            start = Offset(paddingLeft, targetY),
-                            end = Offset(width - paddingRight, targetY),
-                            strokeWidth = 3f,
-                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 10f), 0f)
-                        )
-                        drawText(
-                            textMeasurer = textMeasurer,
-                            text = "${t("chart_target")} $weightUnit",
-                            topLeft = Offset(width - paddingRight - 80f, targetY - 22f),
-                            style = TextStyle(
-                                color = targetLineColor,
-                                fontSize = 9.sp
-                            )
-                        )
-                    }
-
-                    // 3. Draw depending on chart period
-                    val textStyleAxis = TextStyle(color = textColor.copy(alpha = 0.5f), fontSize = 10.sp)
-
-                    when (selectedPeriod) {
-                        ChartPeriod.WEEK -> {
-                            // Week view: Lists Monday to Sunday (or Sunday to Saturday)
-                            val dayLabels = if (weekStartDay == 1) { // Sunday start
-                                listOf(t("day_sun"), t("day_mon"), t("day_tue"), t("day_wed"), t("day_thu"), t("day_fri"), t("day_sat"))
-                            } else { // Monday start
-                                listOf(t("day_mon"), t("day_tue"), t("day_wed"), t("day_thu"), t("day_fri"), t("day_sat"), t("day_sun"))
-                            }
-
-                            val daysX = FloatArray(7) { i ->
-                                paddingLeft + (i.toFloat() / 6) * graphWidth
-                            }
-
-                            // Draw X axis day labels at ticks
-                            dayLabels.forEachIndexed { i, labelStr ->
-                                val x = daysX[i]
-                                val textResult = textMeasurer.measure(labelStr, textStyleAxis)
-                                val textWidth = textResult.size.width
-                                drawText(
-                                    textMeasurer = textMeasurer,
-                                    text = labelStr,
-                                    topLeft = Offset(x - textWidth / 2f, paddingTop + graphHeight + 10f),
-                                    style = textStyleAxis
-                                )
-                            }
-
-                            // Plot data points
-                            val weekPoints = mutableListOf<Offset>()
-                            val weekLogsMapped = mutableListOf<WeightLog>()
-
-                            filteredLogs.forEach { log ->
-                                val logCal = Calendar.getInstance().apply { timeInMillis = log.timestamp }
-                                val dayOfWeek = logCal.get(Calendar.DAY_OF_WEEK)
-                                val dayIndex = if (weekStartDay == 1) {
-                                    dayOfWeek - 1
-                                } else {
-                                    if (dayOfWeek == Calendar.SUNDAY) 6 else dayOfWeek - 2
-                                }
-
-                                if (dayIndex in 0..6) {
-                                    val x = daysX[dayIndex]
-                                    val y = getY(log.weightKg)
-                                    val pt = Offset(x, y)
-                                    weekPoints.add(pt)
-                                    weekLogsMapped.add(log)
-                                    drawnPoints.add(DrawnPoint(pt, log))
-                                }
-                            }
-
-                            // Sort mapping points by horizontal X axis to trace lines properly
-                            val sortedIndices = weekPoints.indices.sortedBy { weekPoints[it].x }
-                            val sortedPoints = sortedIndices.map { weekPoints[it] }
-                            val sortedLogsMapped = sortedIndices.map { weekLogsMapped[it] }
-
-                            if (sortedPoints.isNotEmpty()) {
-                                val strokePath = Path().apply {
-                                    moveTo(sortedPoints[0].x, sortedPoints[0].y)
-                                    for (i in 1 until sortedPoints.size) {
-                                        val prev = sortedPoints[i - 1]
-                                        val current = sortedPoints[i]
-                                        val cpX1 = prev.x + (current.x - prev.x) / 2
-                                        val cpY1 = prev.y
-                                        val cpX2 = prev.x + (current.x - prev.x) / 2
-                                        val cpY2 = current.y
-                                        cubicTo(cpX1, cpY1, cpX2, cpY2, current.x, current.y)
-                                    }
-                                }
-
-                                // Fill gracefully
-                                val fillPath = Path().apply {
-                                    addPath(strokePath)
-                                    lineTo(sortedPoints.last().x, paddingTop + graphHeight)
-                                    lineTo(sortedPoints.first().x, paddingTop + graphHeight)
-                                    close()
-                                }
-
-                                drawPath(path = fillPath, color = primaryColor.copy(alpha = 0.08f))
-                                drawPath(path = strokePath, color = primaryColor, style = Stroke(width = 5f))
-
-                                // Draw circles and text on active points
-                                sortedPoints.forEachIndexed { idx, point ->
-                                    drawCircle(color = primaryColor, radius = 9f, center = point)
-                                    drawCircle(color = CreamSecondary, radius = 4f, center = point)
-
-                                    // Display weight metrics directly above the points
-                                    val log = sortedLogsMapped[idx]
-                                    val valStr = String.format(Locale.getDefault(), "%.1f", log.weightKg)
-                                    val measRes = textMeasurer.measure(valStr, TextStyle(color = primaryColor, fontSize = 9.sp))
-                                    drawText(
-                                        textMeasurer = textMeasurer,
-                                        text = valStr,
-                                        topLeft = Offset(point.x - measRes.size.width / 2f, point.y - 28f),
-                                        style = TextStyle(color = primaryColor, fontSize = 9.sp)
-                                    )
-                                }
-                            }
-                        }
-
-                        ChartPeriod.MONTH -> {
-                            // Month view: Fixed range spacing ticks based on days in active viewing month
-                            val testCal = Calendar.getInstance().apply { timeInMillis = startBound }
-                            val daysInMonth = testCal.getActualMaximum(Calendar.DAY_OF_MONTH)
-
-                            val tickDays = when (daysInMonth) {
-                                28 -> listOf(1, 8, 15, 21, 28)
-                                29 -> listOf(1, 8, 15, 22, 29)
-                                30 -> listOf(1, 8, 16, 23, 30)
-                                else -> listOf(1, 9, 16, 24, 31) // 31 days
-                            }
-
-                            val ticksX = FloatArray(5) { i ->
-                                paddingLeft + (i.toFloat() / 4) * graphWidth
-                            }
-
-                            // Draw X ticks of specific days
-                            tickDays.forEachIndexed { i, dayNum ->
-                                val labelStr = "$dayNum"
-                                val measText = textMeasurer.measure(labelStr, textStyleAxis)
-                                drawText(
-                                    textMeasurer = textMeasurer,
-                                    text = labelStr,
-                                    topLeft = Offset(ticksX[i] - measText.size.width / 2f, paddingTop + graphHeight + 10f),
-                                    style = textStyleAxis
-                                )
-                            }
-
-                            // Helper function to map days segmentally
-                            fun getMonthXCoord(day: Int): Float {
-                                if (day <= tickDays.first()) return paddingLeft
-                                if (day >= tickDays.last()) return paddingLeft + graphWidth
-                                for (i in 0 until tickDays.size - 1) {
-                                    val d1 = tickDays[i]
-                                    val d2 = tickDays[i + 1]
-                                    if (day in d1..d2) {
-                                        val x1 = ticksX[i]
-                                        val x2 = ticksX[i + 1]
-                                        val ratio = (day - d1).toFloat() / (d2 - d1).toFloat()
-                                        return x1 + ratio * (x2 - x1)
-                                    }
-                                }
-                                return paddingLeft
-                            }
-
-                            // Plot month points
-                            val monthPoints = mutableListOf<Offset>()
-                            val monthLogsMapped = mutableListOf<WeightLog>()
-
-                            filteredLogs.forEach { log ->
-                                val logCal = Calendar.getInstance().apply { timeInMillis = log.timestamp }
-                                val day = logCal.get(Calendar.DAY_OF_MONTH)
-                                val x = getMonthXCoord(day)
-                                val y = getY(log.weightKg)
-                                val pt = Offset(x, y)
-                                monthPoints.add(pt)
-                                monthLogsMapped.add(log)
-                                drawnPoints.add(DrawnPoint(pt, log))
-                            }
-
-                            if (monthPoints.isNotEmpty()) {
-                                val strokePath = Path().apply {
-                                    moveTo(monthPoints[0].x, monthPoints[0].y)
-                                    for (i in 1 until monthPoints.size) {
-                                        val prev = monthPoints[i - 1]
-                                        val current = monthPoints[i]
-                                        val cpX1 = prev.x + (current.x - prev.x) / 2
-                                        val cpY1 = prev.y
-                                        val cpX2 = prev.x + (current.x - prev.x) / 2
-                                        val cpY2 = current.y
-                                        cubicTo(cpX1, cpY1, cpX2, cpY2, current.x, current.y)
-                                    }
-                                }
-
-                                val fillPath = Path().apply {
-                                    addPath(strokePath)
-                                    lineTo(monthPoints.last().x, paddingTop + graphHeight)
-                                    lineTo(monthPoints.first().x, paddingTop + graphHeight)
-                                    close()
-                                }
-
-                                drawPath(path = fillPath, color = primaryColor.copy(alpha = 0.08f))
-                                drawPath(path = strokePath, color = primaryColor, style = Stroke(width = 5f))
-
-                                monthPoints.forEachIndexed { idx, point ->
-                                    drawCircle(color = primaryColor, radius = 8f, center = point)
-                                    drawCircle(color = CreamSecondary, radius = 3.5f, center = point)
-
-                                    // Display weight metrics directly above month points
-                                    val log = monthLogsMapped[idx]
-                                    val valStr = String.format(Locale.getDefault(), "%.1f", log.weightKg)
-                                    val measRes = textMeasurer.measure(valStr, TextStyle(color = primaryColor, fontSize = 8.5.sp))
-                                    drawText(
-                                        textMeasurer = textMeasurer,
-                                        text = valStr,
-                                        topLeft = Offset(point.x - measRes.size.width / 2f, point.y - 25f),
-                                        style = TextStyle(color = primaryColor, fontSize = 8.5.sp)
-                                    )
-                                }
-                            }
-                        }
-
-                        ChartPeriod.YEAR -> {
-                            // Year view: Ticks are 1 to 12 months (Jan to Dec)
-                            val monthLabels = if (isEn) {
-                                listOf("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
-                            } else {
-                                listOf("1月", "2月", "3月", "4月", "5月", "6月", "7月", "8月", "9月", "10月", "11月", "12月")
-                            }
-
-                            val monthX = FloatArray(12) { i ->
-                                paddingLeft + (i.toFloat() / 11) * graphWidth
-                            }
-
-                            // Draw X month axis ticks
-                            monthLabels.forEachIndexed { i, labelStr ->
-                                val textResult = textMeasurer.measure(labelStr, textStyleAxis)
-                                drawText(
-                                    textMeasurer = textMeasurer,
-                                    text = labelStr,
-                                    topLeft = Offset(monthX[i] - textResult.size.width / 2f, paddingTop + graphHeight + 10f),
-                                    style = textStyleAxis
-                                )
-                            }
-
-                            // Year view: Points are calculated as weekly averages!
-                            // "年檢視1至12月每月標在橫軸，資料點取每週平均，不滿一周取有資料的平均"
-                            val weekSum = DoubleArray(54)
-                            val weekCount = IntArray(54)
-                            val weekCentralTimestamp = LongArray(54)
-
-                            filteredLogs.forEach { log ->
-                                yearCal.timeInMillis = log.timestamp
-                                val wk = yearCal.get(Calendar.WEEK_OF_YEAR)
-                                if (wk in 1..53) {
-                                    weekSum[wk] += log.weightKg
-                                    weekCount[wk] += 1
-                                    weekCentralTimestamp[wk] = log.timestamp
-                                }
-                            }
-
-                            val yearPoints = mutableListOf<Offset>()
-                            val yearWeeklyWeightsMapped = mutableListOf<Double>()
-
-                            for (w in 1..53) {
-                                if (weekCount[w] > 0) {
-                                    val avgWeight = weekSum[w] / weekCount[w]
-                                    val timestamp = weekCentralTimestamp[w]
-
-                                    // Compute continuous position relative to Jan 1st - Dec 31st
-                                    val cal = Calendar.getInstance().apply { timeInMillis = timestamp }
-                                    val month = cal.get(Calendar.MONTH) // 0..11
-                                    val dayOfMonth = cal.get(Calendar.DAY_OF_MONTH)
-                                    val maxDays = cal.getActualMaximum(Calendar.DAY_OF_MONTH)
-
-                                    val monthPos = month.toFloat() + (dayOfMonth - 1).toFloat() / maxDays.toFloat()
-                                    val x = paddingLeft + (monthPos / 11f) * graphWidth
-                                    val y = getY(avgWeight)
-                                    yearPoints.add(Offset(x, y))
-                                    yearWeeklyWeightsMapped.add(avgWeight)
-                                }
-                            }
-
-                            if (yearPoints.isNotEmpty()) {
-                                val strokePath = Path().apply {
-                                    moveTo(yearPoints[0].x, yearPoints[0].y)
-                                    for (i in 1 until yearPoints.size) {
-                                        val prev = yearPoints[i - 1]
-                                        val current = yearPoints[i]
-                                        val cpX1 = prev.x + (current.x - prev.x) / 2
-                                        val cpY1 = prev.y
-                                        val cpX2 = prev.x + (current.x - prev.x) / 2
-                                        val cpY2 = current.y
-                                        cubicTo(cpX1, cpY1, cpX2, cpY2, current.x, current.y)
-                                    }
-                                }
-
-                                val fillPath = Path().apply {
-                                    addPath(strokePath)
-                                    lineTo(yearPoints.last().x, paddingTop + graphHeight)
-                                    lineTo(yearPoints.first().x, paddingTop + graphHeight)
-                                    close()
-                                }
-
-                                drawPath(path = fillPath, color = primaryColor.copy(alpha = 0.08f))
-                                drawPath(path = strokePath, color = primaryColor, style = Stroke(width = 5f))
-
-                                yearPoints.forEachIndexed { idx, point ->
-                                    drawCircle(color = primaryColor, radius = 7f, center = point)
-                                    drawCircle(color = CreamSecondary, radius = 3f, center = point)
-
-                                    // Weight indicators above points
-                                    val avgWeight = yearWeeklyWeightsMapped[idx]
-                                    val valStr = String.format(Locale.getDefault(), "%.1f", avgWeight)
-                                    val measRes = textMeasurer.measure(valStr, TextStyle(color = primaryColor, fontSize = 8.sp))
-                                    drawText(
-                                        textMeasurer = textMeasurer,
-                                        text = valStr,
-                                        topLeft = Offset(point.x - measRes.size.width / 2f, point.y - 22f),
-                                        style = TextStyle(color = primaryColor, fontSize = 8.sp)
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
+                WeightPlot(
+                    points = points,
+                    ticks = ticks,
+                    period = selectedPeriod,
+                    targetKg = targetWeight,
+                    isMetric = isMetric,
+                    targetLabel = t("chart_target"),
+                    onLogDoubleClicked = onLogDoubleClicked
+                )
             }
         }
     }
+}
+
+@Composable
+private fun WeightPlot(
+    points: List<ChartPoint>,
+    ticks: List<ChartTick>,
+    period: ChartPeriod,
+    targetKg: Double,
+    isMetric: Boolean,
+    targetLabel: String,
+    onLogDoubleClicked: ((WeightLog) -> Unit)?
+) {
+    val primary = MaterialTheme.colorScheme.primary
+    val textColor = MaterialTheme.colorScheme.onSurface
+    val measurer = rememberTextMeasurer()
+    val unit = if (isMetric) "kg" else "lb"
+    fun label(kg: Double) = Measurement.WEIGHT.display(kg, isMetric).oneDecimal()
+    val targetText = "$targetLabel ${label(targetKg)} $unit"
+
+    val low = minOf(points.minOfOrNull { it.weightKg } ?: targetKg, targetKg)
+    val high = maxOf(points.maxOfOrNull { it.weightKg } ?: targetKg, targetKg)
+    val buffer = if (low == high) 10.0 else maxOf(0.2, (high - low) * 0.15)
+    val bottomKg = maxOf(0.0, low - buffer)
+    val span = high + buffer - bottomKg
+    val axisStyle = TextStyle(color = textColor.copy(alpha = 0.65f), fontSize = 10.sp)
+    val grid = remember(measurer, bottomKg, span, unit, axisStyle) {
+        List(4) { i -> measurer.measure(label(bottomKg + span * i / 3) + unit, axisStyle) }
+    }
+    val axis = remember(measurer, ticks, axisStyle) { ticks.map { measurer.measure(it.label, axisStyle) } }
+    val scale = with(LocalDensity.current) {
+        PlotScale(
+            left = grid.maxOf { it.size.width } + 7.dp.toPx(),
+            rightPadding = maxOf(12.dp.toPx(), axis.last().size.width / 2f),
+            top = maxOf(20.dp.toPx(), grid.first().size.height + 7.dp.toPx()),
+            bottomPadding = axis.maxOf { it.size.height } + 8.dp.toPx(),
+            bottomKg = bottomKg,
+            span = span
+        )
+    }
+
+    // Compute the same geometry for input and drawing, independent of frame timing.
+    val onSelect by rememberUpdatedState(onLogDoubleClicked)
+    val gestures = if (onLogDoubleClicked == null || period == ChartPeriod.YEAR || points.isEmpty()) {
+        Modifier
+    } else {
+        Modifier.pointerInput(points, scale) {
+            detectTapGestures(onDoubleTap = { tap ->
+                val bounds = scale.bounds(size.width.toFloat(), size.height.toFloat())
+                val nearest = points.minByOrNull { (scale.position(it, bounds) - tap).getDistanceSquared() }
+                if (nearest != null && (scale.position(nearest, bounds) - tap).getDistance() <= 28.dp.toPx()) {
+                    nearest.log?.let { onSelect?.invoke(it) }
+                }
+            })
+        }
+    }
+
+    Spacer(
+        Modifier.fillMaxWidth().height(180.dp).padding(horizontal = 8.dp)
+            .semantics { contentDescription = targetText }
+            .then(gestures)
+            .drawWithCache {
+                val bounds = scale.bounds(size.width, size.height)
+                if (bounds.isEmpty) return@drawWithCache onDrawBehind { }
+                val (left, top, right, bottom) = bounds
+                val offsets = points.map { scale.position(it, bounds) }
+
+                val line = Path()
+                val fill = Path()
+                if (offsets.size > 1) {
+                    line.moveTo(offsets.first().x, offsets.first().y)
+                    for (i in 1 until offsets.size) {
+                        val a = offsets[i - 1]
+                        val b = offsets[i]
+                        val middle = (a.x + b.x) / 2
+                        line.cubicTo(middle, a.y, middle, b.y, b.x, b.y)
+                    }
+                    fill.addPath(line)
+                    fill.lineTo(offsets.last().x, bottom)
+                    fill.lineTo(offsets.first().x, bottom)
+                    fill.close()
+                }
+
+                val radius = when (period) {
+                    ChartPeriod.WEEK -> 4.5.dp
+                    ChartPeriod.MONTH -> 4.dp
+                    ChartPeriod.YEAR -> 3.5.dp
+                }.toPx()
+                val stroke = Stroke(width = 2.5.dp.toPx())
+                val dashes = PathEffect.dashPathEffect(floatArrayOf(5.dp.toPx(), 5.dp.toPx()))
+                val targetY = scale.y(targetKg, bounds)
+                val labels = mutableListOf<Pair<TextLayoutResult, Offset>>()
+                val occupied = mutableListOf<Rect>()
+                val gap = 2.dp.toPx()
+                fun addLabel(text: TextLayoutResult, center: Float, topY: Float) {
+                    val width = text.size.width.toFloat()
+                    val minX = left - 5.dp.toPx()
+                    if (width > size.width - minX) return
+                    val leftX = (center - width / 2).coerceIn(minX, size.width - width)
+                    val rect = Rect(leftX, topY, leftX + width, topY + text.size.height)
+                    if (occupied.none { it.overlaps(rect) }) {
+                        occupied.add(rect.inflate(gap))
+                        labels.add(text to rect.topLeft)
+                    }
+                }
+
+                // Keep every point and tap target, thinning only labels that would overlap.
+                axis.forEachIndexed { i, layout ->
+                    addLabel(layout, left + ticks[i].x * bounds.width, bottom + 5.dp.toPx())
+                }
+                val target = measurer.measure(targetText, TextStyle(color = CreamAccentGold, fontSize = 9.sp))
+                addLabel(target, right - target.size.width / 2f, targetY - target.size.height - gap)
+                val pointStyle = TextStyle(color = primary, fontSize = 9.sp)
+                for (i in offsets.indices.reversed()) {
+                    val text = measurer.measure(label(points[i].weightKg), pointStyle)
+                    addLabel(text, offsets[i].x, offsets[i].y - text.size.height - radius - gap)
+                }
+
+                onDrawBehind {
+                    grid.forEachIndexed { i, layout ->
+                        val gridY = bottom - (bottom - top) * i / 3
+                        drawLine(textColor.copy(alpha = 0.08f), Offset(left, gridY), Offset(right, gridY), 1.dp.toPx())
+                        drawText(layout, topLeft = Offset(0f, gridY - layout.size.height / 2f))
+                    }
+                    drawLine(
+                        CreamAccentGold, Offset(left, targetY), Offset(right, targetY),
+                        strokeWidth = 1.5.dp.toPx(), pathEffect = dashes
+                    )
+                    drawPath(fill, primary.copy(alpha = 0.08f))
+                    drawPath(line, primary, style = stroke)
+                    offsets.forEach { point ->
+                        drawCircle(primary, radius, point)
+                        drawCircle(CreamSecondary, radius * 0.45f, point)
+                    }
+                    labels.forEach { (text, position) -> drawText(text, topLeft = position) }
+                }
+            }
+    )
+}
+
+private data class PlotScale(
+    val left: Float, val rightPadding: Float,
+    val top: Float, val bottomPadding: Float,
+    val bottomKg: Double, val span: Double
+) {
+    fun bounds(width: Float, height: Float) = Rect(left, top, width - rightPadding, height - bottomPadding)
+    fun y(kg: Double, bounds: Rect) = bounds.bottom - ((kg - bottomKg) / span).toFloat() * bounds.height
+    fun position(point: ChartPoint, bounds: Rect) =
+        Offset(bounds.left + point.x * bounds.width, y(point.weightKg, bounds))
 }

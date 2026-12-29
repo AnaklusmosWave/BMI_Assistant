@@ -16,6 +16,7 @@ import com.example.data.database.UserProfile
 import com.example.data.database.WeightLog
 import com.example.data.repository.WeightRepository
 import com.example.receiver.ReminderNotificationReceiver
+import com.example.ui.Measurement
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -35,11 +36,11 @@ sealed interface AiSuggestionState {
 class WeightViewModel(application: Application) : AndroidViewModel(application) {
 
     private val repository: WeightRepository
-    val context = application.applicationContext
+    private val context get() = getApplication<Application>()
 
     init {
         val db = AppDatabase.getDatabase(application)
-        repository = WeightRepository(db.weightDao(), db.userProfileDao())
+        repository = WeightRepository(db)
 
         // Initial launch settings: register/schedule reminder if enabled
         viewModelScope.launch {
@@ -50,14 +51,13 @@ class WeightViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    // List of Logs & User Profile reactive flows
-    val allLogs: StateFlow<List<WeightLog>> = repository.allLogs.stateIn(
+    val dashboardLogs = repository.dashboardLogs.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
         initialValue = emptyList()
     )
 
-    val allLogsAscending: StateFlow<List<WeightLog>> = repository.allLogsAscending.stateIn(
+    val allLogs: StateFlow<List<WeightLog>> = repository.allLogs.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
         initialValue = emptyList()
@@ -73,83 +73,31 @@ class WeightViewModel(application: Application) : AndroidViewModel(application) 
     private val _aiSuggestionState = mutableStateOf<AiSuggestionState>(AiSuggestionState.Idle)
     val aiSuggestionState: State<AiSuggestionState> = _aiSuggestionState
 
-    // Log a new weight
-    fun logWeight(weight: Double, note: String, timestamp: Long) {
-        viewModelScope.launch(Dispatchers.IO) {
-            val currentProfile = repository.getUserProfileDirect()
-            val newLog = WeightLog(
-                weightKg = weight,
-                heightCm = currentProfile.heightCm,
-                timestamp = timestamp,
-                note = note
-            )
-            repository.insertLog(newLog)
-        }
+    fun saveLog(log: WeightLog) {
+        viewModelScope.launch { repository.saveLog(log) }
     }
 
-    // Delete a logged weight
     fun deleteLog(log: WeightLog) {
-        viewModelScope.launch(Dispatchers.IO) {
-            repository.deleteLog(log)
+        viewModelScope.launch { repository.deleteLog(log) }
+    }
+
+    fun completeOnboarding(profile: UserProfile, initialWeightKg: Double) {
+        viewModelScope.launch {
+            repository.completeOnboarding(profile, initialWeightKg, System.currentTimeMillis())
+            ReminderNotificationReceiver.scheduleFromProfile(context, profile)
         }
     }
 
-    // Update user profile settings
-    fun updateProfile(
-        heightCm: Double,
-        targetWeightKg: Double,
-        isMetric: Boolean,
-        reminderEnabled: Boolean,
-        reminderHour: Int,
-        reminderMinute: Int,
-        reminderFrequency: String,
-        language: String,
-        age: Int,
-        gender: String,
-        isOnboarded: Boolean,
-        isDeveloperMode: Boolean = false,
-        weekStartDay: Int = 2,
-        dateFormatPattern: String = "DEFAULT",
-        itemsPerPage: Int = 10
-    ) {
-        viewModelScope.launch(Dispatchers.IO) {
-            val profile = UserProfile(
-                id = 1,
-                heightCm = heightCm,
-                targetWeightKg = targetWeightKg,
-                isMetricUnit = isMetric,
-                reminderEnabled = reminderEnabled,
-                reminderHour = reminderHour,
-                reminderMinute = reminderMinute,
-                reminderFrequency = reminderFrequency,
-                language = language,
-                age = age,
-                gender = gender,
-                isOnboarded = isOnboarded,
-                isDeveloperMode = isDeveloperMode,
-                weekStartDay = weekStartDay,
-                dateFormatPattern = dateFormatPattern,
-                itemsPerPage = itemsPerPage
-            )
+    fun updateProfile(profile: UserProfile) {
+        viewModelScope.launch {
             repository.saveUserProfile(profile)
- 
-            // Dynamic schedule logic based on updated settings
-            withContext(Dispatchers.Main) {
-                if (reminderEnabled) {
-                    ReminderNotificationReceiver.scheduleFromProfile(context, profile)
-                } else {
-                    ReminderNotificationReceiver.cancelAlarm(context)
-                }
-            }
+            ReminderNotificationReceiver.scheduleFromProfile(context, profile)
         }
     }
 
-    // Simulation logic to build 15 reasonable, realistic historical weights over 30 days
     fun generateRandomTestData(onComplete: () -> Unit) {
         viewModelScope.launch(Dispatchers.IO) {
             val profile = repository.getUserProfileDirect()
-            repository.deleteAllLogs()
-
             val target = profile.targetWeightKg
             val isEn = profile.language == "en-US"
 
@@ -191,9 +139,9 @@ class WeightViewModel(application: Application) : AndroidViewModel(application) 
             )
 
             // We generate 30 records from 29 down to 0 (where 29 means 29 days ago, 0 means today)
-            for (i in 29 downTo 0) {
-                val dayOffset = i * 1L
-                val timeMillis = System.currentTimeMillis() - (dayOffset * 24 * 60 * 60 * 1000L)
+            val today = Calendar.getInstance()
+            val logs = (29 downTo 0).map { i ->
+                val day = (today.clone() as Calendar).apply { add(Calendar.DAY_OF_YEAR, -i) }
 
                 // Decaying weight curve: starts slightly higher, drops gracefully
                 val progressRatio = (29 - i).toDouble() / 29.0 // 0.0 initially, 1.0 today
@@ -207,14 +155,14 @@ class WeightViewModel(application: Application) : AndroidViewModel(application) 
 
                 val note = if (isEn) notesEn[i % 15] else notesCh[i % 15]
 
-                val log = WeightLog(
+                WeightLog(
                     weightKg = roundedWeight,
                     heightCm = profile.heightCm,
-                    timestamp = timeMillis,
+                    timestamp = day.timeInMillis,
                     note = note
                 )
-                repository.insertLog(log)
             }
+            repository.replaceLogs(logs)
 
             withContext(Dispatchers.Main) {
                 onComplete()
@@ -235,9 +183,9 @@ class WeightViewModel(application: Application) : AndroidViewModel(application) 
     // Completely wipes all data and resets the profile onboarding status
     fun resetProfileAndRestart(onComplete: () -> Unit) {
         viewModelScope.launch(Dispatchers.IO) {
-            repository.deleteAllLogs()
-            repository.saveUserProfile(UserProfile(id = 1, isOnboarded = false))
+            repository.resetProfile()
             withContext(Dispatchers.Main) {
+                ReminderNotificationReceiver.cancelAlarm(context)
                 onComplete()
             }
         }
@@ -249,7 +197,7 @@ class WeightViewModel(application: Application) : AndroidViewModel(application) 
 
         viewModelScope.launch {
             val currentProfile = repository.getUserProfileDirect()
-            val logsList = allLogs.value.take(15) // Recent 15 logs for analysis
+            val logsList = repository.getRecentLogs(15)
 
             val currentHeight = currentProfile.heightCm
             val targetWeight = currentProfile.targetWeightKg
@@ -369,8 +317,8 @@ class WeightViewModel(application: Application) : AndroidViewModel(application) 
         val isEnglish = profile.language == "en-US"
 
         val unit = if (isMetric) "kg" else "lb"
-        val displayWeight = if (isMetric) currentWeight else currentWeight * 2.20462
-        val displayTarget = if (isMetric) targetWeight else targetWeight * 2.20462
+        val displayWeight = Measurement.WEIGHT.display(currentWeight, isMetric)
+        val displayTarget = Measurement.WEIGHT.display(targetWeight, isMetric)
         val goalDiff = displayWeight - displayTarget
 
         if (isEnglish) {

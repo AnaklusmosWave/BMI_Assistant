@@ -2,90 +2,69 @@ package com.example.ui.screens
 
 import android.content.Context
 import android.content.Intent
-import androidx.compose.animation.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Share
-import androidx.compose.material.icons.filled.Star
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.DateRange
-import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.database.UserProfile
 import com.example.data.database.WeightLog
-import kotlinx.coroutines.launch
+import com.example.ui.Measurement
 import com.example.ui.components.BmiChart
+import com.example.ui.dateFormatter
 import com.example.ui.theme.*
-import com.example.ui.viewmodel.WeightViewModel
-import java.text.SimpleDateFormat
 import java.util.*
+
+// Header, chart and record count precede the current page's rows in the LazyColumn.
+private const val FIRST_LOG_INDEX = 3
 
 @Composable
 fun HistoryScreen(
-    viewModel: WeightViewModel,
     profile: UserProfile,
-    logs: List<WeightLog>
+    logs: List<WeightLog>,
+    onSaveLog: (WeightLog) -> Unit,
+    onDeleteLog: (WeightLog) -> Unit
 ) {
     val context = LocalContext.current
-    val coroutineScope = rememberCoroutineScope()
     val listState = rememberLazyListState()
     val targetWeight = profile.targetWeightKg
     val isMetric = profile.isMetricUnit
     val t = { key: String -> com.example.ui.components.Localization.get(key, profile.language) }
 
-    val itemsPerPage = profile.itemsPerPage
-    var currentPage by rememberSaveable { mutableStateOf(0) }
-
-    val totalLogsCount = logs.size
-    val totalPages = if (totalLogsCount == 0) 1 else kotlin.math.ceil(totalLogsCount.toDouble() / itemsPerPage).toInt()
-
-    // Keep currentPage within valid bounds (e.g. if logs deleted)
-    val adjustedCurrentPage = when {
-        currentPage >= totalPages -> (totalPages - 1).coerceAtLeast(0)
-        currentPage < 0 -> 0
-        else -> currentPage
-    }
-    LaunchedEffect(adjustedCurrentPage) {
-        if (currentPage != adjustedCurrentPage) {
-            currentPage = adjustedCurrentPage
-        }
+    val dateFormat = remember(profile.dateFormatPattern, profile.language) { profile.dateFormatter() }
+    val itemsPerPage = profile.itemsPerPage.coerceAtLeast(1)
+    var requestedPage by rememberSaveable { mutableIntStateOf(0) }
+    val totalPages = (logs.size - 1).coerceAtLeast(0) / itemsPerPage + 1
+    val currentPage = requestedPage.coerceIn(0, totalPages - 1)
+    val startIndex = currentPage * itemsPerPage
+    val paginatedLogs = logs.subList(startIndex, minOf(startIndex + itemsPerPage, logs.size))
+    LaunchedEffect(currentPage, requestedPage) {
+        if (requestedPage != currentPage) requestedPage = currentPage
     }
 
-    val startIndex = adjustedCurrentPage * itemsPerPage
-    val endIndex = kotlin.math.min(startIndex + itemsPerPage, totalLogsCount)
-    val paginatedLogs = if (totalLogsCount > 0 && startIndex < totalLogsCount) {
-        logs.subList(startIndex, endIndex)
-    } else {
-        emptyList()
+    fun goToPage(page: Int) {
+        requestedPage = page
+        listState.requestScrollToItem(FIRST_LOG_INDEX - 1)
     }
 
-    var showDeleteConfirmationLog by remember { mutableStateOf<WeightLog?>(null) }
-    var showAddDialog by remember { mutableStateOf(false) }
-    var showOverwriteWarningByLog by remember { mutableStateOf<WeightLog?>(null) }
-    var pendingWeight by remember { mutableStateOf(0.0) }
-    var pendingNote by remember { mutableStateOf("") }
-    var pendingTimestamp by remember { mutableStateOf(0L) }
+    var deleteLogId by rememberSaveable { mutableStateOf<Int?>(null) }
+    var showAddDialog by rememberSaveable { mutableStateOf(false) }
     var highlightedLogId by remember { mutableStateOf<Int?>(null) }
 
     LaunchedEffect(highlightedLogId) {
@@ -138,7 +117,7 @@ fun HistoryScreen(
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(
                                 imageVector = Icons.Default.Share,
-                                contentDescription = t("export_report"),
+                                contentDescription = null,
                                 modifier = Modifier.size(16.dp)
                             )
                             Spacer(modifier = Modifier.width(6.dp))
@@ -164,12 +143,11 @@ fun HistoryScreen(
                 language = profile.language,
                 weekStartDay = profile.weekStartDay,
                 onLogDoubleClicked = { targetLog ->
-                    highlightedLogId = targetLog.id
-                    val idx = logs.indexOfFirst { it.id == targetLog.id }
-                    if (idx != -1) {
-                        coroutineScope.launch {
-                            listState.animateScrollToItem(idx + 3)
-                        }
+                    val index = logs.indexOfFirst { it.id == targetLog.id }
+                    if (index >= 0) {
+                        requestedPage = index / itemsPerPage
+                        highlightedLogId = targetLog.id
+                        listState.requestScrollToItem(FIRST_LOG_INDEX + index % itemsPerPage)
                     }
                 }
             )
@@ -183,6 +161,7 @@ fun HistoryScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
+                    modifier = Modifier.weight(1f),
                     text = if (profile.language == "en-US") "${t("all_history")} (${logs.size})" else "${t("all_history")} (${logs.size} 筆)",
                     fontSize = 15.sp,
                     fontWeight = FontWeight.Bold,
@@ -194,7 +173,7 @@ fun HistoryScreen(
                     shape = RoundedCornerShape(12.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = MaterialTheme.colorScheme.primary,
-                        contentColor = Color.White
+                        contentColor = MaterialTheme.colorScheme.onPrimary
                     ),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                     modifier = Modifier.height(34.dp)
@@ -202,7 +181,7 @@ fun HistoryScreen(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(
                             imageVector = Icons.Default.Add,
-                            contentDescription = t("add_record"),
+                            contentDescription = null,
                             modifier = Modifier.size(14.dp)
                         )
                         Spacer(modifier = Modifier.width(4.dp))
@@ -247,7 +226,7 @@ fun HistoryScreen(
             }
         } else {
             items(paginatedLogs, key = { it.id }) { log ->
-                val displayWeight = if (isMetric) log.weightKg else log.weightKg * 2.20462
+                val displayWeight = Measurement.WEIGHT.display(log.weightKg, isMetric)
                 val weightUnit = if (isMetric) "kg" else "lb"
 
                 val (bmiStatusLabel, bmiColor) = when {
@@ -283,20 +262,12 @@ fun HistoryScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Column {
-                            // Date
-                            val langLocale = if (profile.language == "en-US") Locale.ENGLISH else Locale.TRADITIONAL_CHINESE
-                            val basePattern = if (profile.dateFormatPattern == "DEFAULT") {
-                                if (profile.language == "en-US") "MMM d, yyyy" else "yyyy年M月d日"
-                            } else {
-                                profile.dateFormatPattern
-                            }
-                            val datePattern = "$basePattern HH:mm"
-                            val logDate = SimpleDateFormat(datePattern, langLocale).format(Date(log.timestamp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            val logDate = remember(log.timestamp, dateFormat) { dateFormat.format(Date(log.timestamp)) }
                             Text(
                                 text = logDate,
                                 fontSize = 11.sp,
-                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.4f)
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f)
                             )
 
                             Spacer(modifier = Modifier.height(4.dp))
@@ -339,7 +310,7 @@ fun HistoryScreen(
                         }
 
                         // Trash Deletion Button
-                        IconButton(onClick = { showDeleteConfirmationLog = log }) {
+                        IconButton(onClick = { deleteLogId = log.id }) {
                             Icon(
                                 imageVector = Icons.Default.Delete,
                                 contentDescription = t("delete_record_tooltip"),
@@ -363,7 +334,7 @@ fun HistoryScreen(
                 ) {
                     // Previous Button
                     Button(
-                        onClick = { if (currentPage > 0) currentPage-- },
+                        onClick = { goToPage(currentPage - 1) },
                         enabled = currentPage > 0,
                         shape = RoundedCornerShape(12.dp),
                         colors = ButtonDefaults.buttonColors(
@@ -397,7 +368,7 @@ fun HistoryScreen(
 
                     // Next Button
                     Button(
-                        onClick = { if (currentPage < totalPages - 1) currentPage++ },
+                        onClick = { goToPage(currentPage + 1) },
                         enabled = currentPage < totalPages - 1,
                         shape = RoundedCornerShape(12.dp),
                         colors = ButtonDefaults.buttonColors(
@@ -421,17 +392,15 @@ fun HistoryScreen(
     }
 
     // Deletion confirmation dialog
-    if (showDeleteConfirmationLog != null) {
-        val logToDelete = showDeleteConfirmationLog!!
-        val isMetricType = profile.isMetricUnit
-        val displayWeight = if (isMetricType) logToDelete.weightKg else logToDelete.weightKg * 2.20462
-        val weightUnitStr = if (isMetricType) "kg" else "lb"
+    deleteLogId?.let { id -> logs.firstOrNull { it.id == id } }?.let { logToDelete ->
+        val displayWeight = Measurement.WEIGHT.display(logToDelete.weightKg, isMetric)
+        val weightUnitStr = if (isMetric) "kg" else "lb"
 
         AlertDialog(
-            onDismissRequest = { showDeleteConfirmationLog = null },
+            onDismissRequest = { deleteLogId = null },
             title = { Text(t("delete_confirm_title")) },
             text = {
-                val formattedTime = SimpleDateFormat("yyyy/MM/dd HH:mm", Locale.getDefault()).format(Date(logToDelete.timestamp))
+                val formattedTime = dateFormat.format(Date(logToDelete.timestamp))
                 val weightValStr = String.format(Locale.getDefault(), "%.1f", displayWeight)
                 val detailDesc = if (profile.language == "en-US") {
                     String.format(t("delete_confirm_detail"), weightValStr, weightUnitStr, formattedTime)
@@ -443,8 +412,8 @@ fun HistoryScreen(
             confirmButton = {
                 Button(
                     onClick = {
-                        viewModel.deleteLog(logToDelete)
-                        showDeleteConfirmationLog = null
+                        onDeleteLog(logToDelete)
+                        deleteLogId = null
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = CreamAccentRed)
                 ) {
@@ -452,7 +421,7 @@ fun HistoryScreen(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showDeleteConfirmationLog = null }) {
+                TextButton(onClick = { deleteLogId = null }) {
                     Text(t("cancel"), color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
                 }
             },
@@ -463,243 +432,16 @@ fun HistoryScreen(
 
     // Add Record dialog
     if (showAddDialog) {
-        HistoryAddWeightDialog(
+        LogWeightDialog(
             profile = profile,
             logs = logs,
+            allowDateSelection = true,
             onDismiss = { showAddDialog = false },
-            onSaveRequested = { weight, note, timestamp, duplicateLog ->
-                if (duplicateLog != null) {
-                    pendingWeight = weight
-                    pendingNote = note
-                    pendingTimestamp = timestamp
-                    showOverwriteWarningByLog = duplicateLog
-                } else {
-                    viewModel.logWeight(weight, note, timestamp)
-                    showAddDialog = false
-                }
+            onSave = { log ->
+                onSaveLog(log)
+                showAddDialog = false
             }
         )
-    }
-
-    // Overwrite Dialog warning confirmation
-    if (showOverwriteWarningByLog != null) {
-        val dupLog = showOverwriteWarningByLog!!
-        AlertDialog(
-            onDismissRequest = { showOverwriteWarningByLog = null },
-            title = { Text(t("duplicate_record_title")) },
-            text = { Text(t("duplicate_record_desc")) },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        viewModel.deleteLog(dupLog)
-                        viewModel.logWeight(pendingWeight, pendingNote, pendingTimestamp)
-                        showOverwriteWarningByLog = null
-                        showAddDialog = false
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
-                ) {
-                    Text(t("overwrite_btn"))
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showOverwriteWarningByLog = null }) {
-                    Text(t("cancel"), color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
-                }
-            },
-            shape = RoundedCornerShape(24.dp),
-            containerColor = MaterialTheme.colorScheme.surfaceVariant
-        )
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun HistoryAddWeightDialog(
-    profile: UserProfile,
-    logs: List<WeightLog>,
-    onDismiss: () -> Unit,
-    onSaveRequested: (Double, String, Long, WeightLog?) -> Unit
-) {
-    val isMetric = profile.isMetricUnit
-    val weightUnit = if (isMetric) "kg" else "lb"
-    val t = { key: String -> com.example.ui.components.Localization.get(key, profile.language) }
-    val context = LocalContext.current
-
-    val baseWeightInKg = logs.firstOrNull()?.weightKg ?: profile.targetWeightKg
-    val baseWeightDisplay = if (isMetric) baseWeightInKg else baseWeightInKg * 2.20462
-
-    var weightInput by remember { mutableStateOf(String.format(Locale.getDefault(), "%.1f", baseWeightDisplay)) }
-    var noteInput by remember { mutableStateOf("") }
-    var dateInMillis by remember { mutableStateOf(System.currentTimeMillis()) }
-    var errorText by remember { mutableStateOf<String?>(null) }
-
-    Dialog(onDismissRequest = onDismiss) {
-        Card(
-            shape = RoundedCornerShape(28.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp)
-        ) {
-            Column(
-                modifier = Modifier.padding(24.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp)
-            ) {
-                Text(
-                    text = t("add_record"),
-                    fontSize = 20.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-
-                // Weight Input Field
-                OutlinedTextField(
-                    value = weightInput,
-                    onValueChange = {
-                        weightInput = it
-                        errorText = null
-                    },
-                    label = { Text("${t("dialog_weight_label")} ($weightUnit)") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    isError = errorText != null,
-                    singleLine = true,
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                if (errorText != null) {
-                    Text(text = errorText!!, color = CreamAccentRed, fontSize = 11.sp)
-                }
-
-                // Quick buttons
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    listOf(-0.5, -0.1, 0.1, 0.5).forEach { offset ->
-                        val sign = if (offset > 0) "+" else ""
-                        TextButton(
-                            onClick = {
-                                val curVal = weightInput.toDoubleOrNull() ?: baseWeightDisplay
-                                weightInput = String.format(Locale.getDefault(), "%.1f", curVal + offset)
-                            },
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text("$sign$offset", fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                        }
-                    }
-                }
-
-                // Note field
-                OutlinedTextField(
-                    value = noteInput,
-                    onValueChange = { noteInput = it },
-                    label = { Text(t("weight_note_field")) },
-                    singleLine = true,
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                // Date selection field triggered by clicking a button
-                OutlinedCard(
-                    onClick = {
-                        val calendar = Calendar.getInstance().apply { timeInMillis = dateInMillis }
-                        android.app.DatePickerDialog(
-                            context,
-                            { _, year, month, dayOfMonth ->
-                                val updatedCal = Calendar.getInstance().apply {
-                                    timeInMillis = dateInMillis
-                                    set(Calendar.YEAR, year)
-                                    set(Calendar.MONTH, month)
-                                    set(Calendar.DAY_OF_MONTH, dayOfMonth)
-                                    set(Calendar.HOUR_OF_DAY, 12)
-                                    set(Calendar.MINUTE, 0)
-                                    set(Calendar.SECOND, 0)
-                                }
-                                dateInMillis = updatedCal.timeInMillis
-                            },
-                            calendar.get(Calendar.YEAR),
-                            calendar.get(Calendar.MONTH),
-                            calendar.get(Calendar.DAY_OF_MONTH)
-                        ).show()
-                    },
-                    shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.outlinedCardColors(containerColor = Color.Transparent)
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(16.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                imageVector = Icons.Default.DateRange,
-                                contentDescription = "選擇日期",
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(10.dp))
-                            val formattedDate = SimpleDateFormat("yyyy/MM/dd", Locale.getDefault()).format(Date(dateInMillis))
-                            Text(
-                                text = if (profile.language == "en-US") "Date: $formattedDate" else "量測日期: $formattedDate",
-                                fontSize = 13.sp,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                fontWeight = FontWeight.Medium
-                            )
-                        }
-                        Icon(
-                            imageVector = Icons.Default.Edit,
-                            contentDescription = "Edit Date",
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(16.dp)
-                        )
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(4.dp))
-
-                // Actions
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    TextButton(onClick = onDismiss) {
-                        Text(t("cancel"), color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
-                    }
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Button(
-                        onClick = {
-                            val parsedWeight = weightInput.toDoubleOrNull()
-                            if (parsedWeight == null || parsedWeight <= 0) {
-                                errorText = t("please_enter_weight")
-                                return@Button
-                            }
-
-                            val weightInKgToSave = if (isMetric) parsedWeight else parsedWeight / 2.20462
-
-                            // Check duplicate entries on the same day
-                            val cal1 = Calendar.getInstance().apply { timeInMillis = dateInMillis }
-                            val cal2 = Calendar.getInstance()
-                            val duplicateLog = logs.find { log2 ->
-                                cal2.timeInMillis = log2.timestamp
-                                cal2.get(Calendar.YEAR) == cal1.get(Calendar.YEAR) &&
-                                cal2.get(Calendar.MONTH) == cal1.get(Calendar.MONTH) &&
-                                cal2.get(Calendar.DAY_OF_MONTH) == cal1.get(Calendar.DAY_OF_MONTH)
-                            }
-
-                            onSaveRequested(weightInKgToSave, noteInput, dateInMillis, duplicateLog)
-                        },
-                        shape = RoundedCornerShape(14.dp)
-                    ) {
-                        Text(t("dialog_save_btn"))
-                    }
-                }
-            }
-        }
     }
 }
 
@@ -709,21 +451,21 @@ fun exportAndShareReport(context: Context, profile: UserProfile, logs: List<Weig
     val weightUnit = if (isMetric) "kg" else "lb"
     val heightUnit = if (isMetric) "cm" else (if (profile.language == "en-US") "in" else "吋")
 
-    val displayHeight = if (isMetric) profile.heightCm else profile.heightCm / 2.54
-    val displayTarget = if (isMetric) profile.targetWeightKg else profile.targetWeightKg * 2.20462
+    val displayHeight = Measurement.HEIGHT.display(profile.heightCm, isMetric)
+    val displayTarget = Measurement.WEIGHT.display(profile.targetWeightKg, isMetric)
 
     val latestLog = logs.firstOrNull()
     val currentWeightDisplay = if (latestLog != null) {
-        if (isMetric) latestLog.weightKg else latestLog.weightKg * 2.20462
+        Measurement.WEIGHT.display(latestLog.weightKg, isMetric)
     } else 0.0
 
-    val dateFormat = SimpleDateFormat("yyyy/MM/dd HH:mm", Locale.getDefault())
+    val dateFormat = profile.dateFormatter()
 
     val isEn = profile.language == "en-US"
     val reportText = StringBuilder().apply {
         if (isEn) {
             append("✦ BMI Assistant Health Report ✦\n")
-            append("Export Date: ${SimpleDateFormat("yyyy/MM/dd", Locale.getDefault()).format(Date())}\n")
+            append("Export Date: ${profile.dateFormatter(includeTime = false).format(Date())}\n")
             append("═══════════════════════════\n")
             append("[Key Health Metrics]\n")
             append("- Current Height: ${String.format(Locale.getDefault(), "%.1f", displayHeight)} $heightUnit\n")
@@ -735,7 +477,7 @@ fun exportAndShareReport(context: Context, profile: UserProfile, logs: List<Weig
             append("═══════════════════════════\n")
             append("[Historical Track Logs]\n")
             logs.take(30).forEach { log ->
-                val w = if (isMetric) log.weightKg else log.weightKg * 2.20462
+                val w = Measurement.WEIGHT.display(log.weightKg, isMetric)
                 val dateStr = dateFormat.format(Date(log.timestamp))
                 val noteStr = if (log.note.isNotEmpty()) " (Notes: ${log.note})" else ""
                 append("- $dateStr -> ${String.format(Locale.getDefault(), "%.1f", w)} $weightUnit | BMI: ${String.format(Locale.getDefault(), "%.1f", log.bmi)}$noteStr\n")
@@ -748,7 +490,7 @@ fun exportAndShareReport(context: Context, profile: UserProfile, logs: List<Weig
             append("Report generated by BMI Assistant.")
         } else {
             append("✦ BMI 助理體重健康報告 ✦\n")
-            append("產出日期: ${SimpleDateFormat("yyyy/MM/dd", Locale.getDefault()).format(Date())}\n")
+            append("產出日期: ${profile.dateFormatter(includeTime = false).format(Date())}\n")
             append("═══════════════════════════\n")
             append("【基本健康數據指標】\n")
             append("- 目前身高: ${String.format(Locale.getDefault(), "%.1f", displayHeight)} $heightUnit\n")
@@ -760,7 +502,7 @@ fun exportAndShareReport(context: Context, profile: UserProfile, logs: List<Weig
             append("═══════════════════════════\n")
             append("【歷史量測軌跡】\n")
             logs.take(30).forEach { log ->
-                val w = if (isMetric) log.weightKg else log.weightKg * 2.20462
+                val w = Measurement.WEIGHT.display(log.weightKg, isMetric)
                 val dateStr = dateFormat.format(Date(log.timestamp))
                 val noteStr = if (log.note.isNotEmpty()) " (備註: ${log.note})" else ""
                 append("- $dateStr -> ${String.format(Locale.getDefault(), "%.1f", w)} $weightUnit | BMI: ${String.format(Locale.getDefault(), "%.1f", log.bmi)}$noteStr\n")

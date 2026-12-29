@@ -3,49 +3,43 @@ package com.example.ui.screens
 import androidx.compose.animation.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
 import com.example.data.database.UserProfile
 import com.example.data.database.WeightLog
+import com.example.ui.Measurement
+import com.example.ui.dateFormatter
+import com.example.ui.goalProgress
+import com.example.ui.oneDecimal
 import com.example.ui.theme.*
 import com.example.ui.viewmodel.AiSuggestionState
-import com.example.ui.viewmodel.WeightViewModel
-import java.text.SimpleDateFormat
 import java.util.*
 
 @OptIn(ExperimentalAnimationApi::class)
 @Composable
 fun DashboardScreen(
-    viewModel: WeightViewModel,
     profile: UserProfile,
     logs: List<WeightLog>,
-    onNavigateToHistory: () -> Unit
+    onSaveLog: (WeightLog) -> Unit
 ) {
-    val aiState by viewModel.aiSuggestionState
     val latestLog = logs.firstOrNull()
-    val isMetric = profile.isMetricUnit
     val t = { key: String -> com.example.ui.components.Localization.get(key, profile.language) }
 
-    var showLogDialog by remember { mutableStateOf(false) }
+    var showLogDialog by rememberSaveable { mutableStateOf(false) }
 
     LazyColumn(
         modifier = Modifier
@@ -83,7 +77,7 @@ fun DashboardScreen(
                     shape = RoundedCornerShape(14.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = MaterialTheme.colorScheme.primary,
-                        contentColor = Color.White
+                        contentColor = MaterialTheme.colorScheme.onPrimary
                     ),
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                     modifier = Modifier.height(38.dp)
@@ -94,7 +88,7 @@ fun DashboardScreen(
                     ) {
                         Icon(
                             imageVector = Icons.Default.Add,
-                            contentDescription = t("add_record"),
+                            contentDescription = null,
                             modifier = Modifier.size(16.dp)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
@@ -117,18 +111,19 @@ fun DashboardScreen(
 
         // Weight Goal Tracker Progress Bar
         item {
-            GoalTrackerCard(latestLog = latestLog, profile = profile)
+            GoalTrackerCard(latestLog, logs.lastOrNull()?.weightKg, profile)
         }
     }
 
     // Modal dialogue for custom log inputs (with smart pre-filling!)
     if (showLogDialog) {
         LogWeightDialog(
-            latestLog = latestLog,
             profile = profile,
+            logs = logs,
+            allowDateSelection = false,
             onDismiss = { showLogDialog = false },
-            onSave = { weight, note, timestamp ->
-                viewModel.logWeight(weight, note, timestamp)
+            onSave = { log ->
+                onSaveLog(log)
                 showLogDialog = false
             }
         )
@@ -139,11 +134,11 @@ fun DashboardScreen(
 fun BmiGaugeCard(latestLog: WeightLog?, profile: UserProfile) {
     val isMetric = profile.isMetricUnit
     val weightUnit = if (isMetric) "kg" else "lb"
-    val heightUnit = if (isMetric) "cm" else "in"
     val t = { key: String -> com.example.ui.components.Localization.get(key, profile.language) }
+    val heightUnit = if (isMetric) "cm" else t("unit_inch")
 
     val currentWeightDisplay = if (latestLog != null) {
-        if (isMetric) latestLog.weightKg else latestLog.weightKg * 2.20462
+        Measurement.WEIGHT.display(latestLog.weightKg, isMetric)
     } else 0.0
 
     val currentBmi = latestLog?.bmi ?: 0.0
@@ -247,7 +242,7 @@ fun BmiGaugeCard(latestLog: WeightLog?, profile: UserProfile) {
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceAround
             ) {
-                val heightDisplay = if (isMetric) profile.heightCm else profile.heightCm / 2.54
+                val heightDisplay = Measurement.HEIGHT.display(profile.heightCm, isMetric)
                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
                     Text(
                         text = t("current_height"),
@@ -268,16 +263,9 @@ fun BmiGaugeCard(latestLog: WeightLog?, profile: UserProfile) {
                         fontSize = 11.sp,
                         color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
                     )
-                    val formattedDate = latestLog?.let {
-                        val langLocale = if (profile.language == "en-US") Locale.ENGLISH else Locale.TRADITIONAL_CHINESE
-                        val basePattern = if (profile.dateFormatPattern == "DEFAULT") {
-                            if (profile.language == "en-US") "MMM d" else "M/dd"
-                        } else {
-                            profile.dateFormatPattern.replace("/yyyy", "").replace("yyyy/", "").replace("yyyy年", "")
-                        }
-                        val pattern = "$basePattern HH:mm"
-                        SimpleDateFormat(pattern, langLocale).format(Date(it.timestamp))
-                    } ?: "--/--"
+                    val formattedDate = remember(latestLog?.timestamp, profile.dateFormatPattern, profile.language) {
+                        latestLog?.let { profile.dateFormatter(short = true).format(Date(it.timestamp)) } ?: "--/--"
+                    }
                     Text(
                         text = formattedDate,
                         fontSize = 14.sp,
@@ -291,7 +279,7 @@ fun BmiGaugeCard(latestLog: WeightLog?, profile: UserProfile) {
 }
 
 @Composable
-fun GoalTrackerCard(latestLog: WeightLog?, profile: UserProfile) {
+fun GoalTrackerCard(latestLog: WeightLog?, startKg: Double?, profile: UserProfile) {
     val isMetric = profile.isMetricUnit
     val weightUnit = if (isMetric) "kg" else "lb"
     val t = { key: String -> com.example.ui.components.Localization.get(key, profile.language) }
@@ -299,10 +287,10 @@ fun GoalTrackerCard(latestLog: WeightLog?, profile: UserProfile) {
     val currentWeight = latestLog?.weightKg ?: 0.0
     val targetWeight = profile.targetWeightKg
 
-    val displayWeight = if (isMetric) currentWeight else currentWeight * 2.20462
-    val displayTarget = if (isMetric) targetWeight else targetWeight * 2.20462
+    val displayWeight = Measurement.WEIGHT.display(currentWeight, isMetric)
+    val displayTarget = Measurement.WEIGHT.display(targetWeight, isMetric)
 
-    val difference = if (latestLog != null) displayWeight - displayTarget else 0.0
+    val difference = kotlin.math.round((displayWeight - displayTarget) * 10) / 10
 
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -316,10 +304,10 @@ fun GoalTrackerCard(latestLog: WeightLog?, profile: UserProfile) {
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(modifier = Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
                     Icon(
                         imageVector = Icons.Default.Star,
-                        contentDescription = t("health_goal_progress"),
+                        contentDescription = null,
                         tint = CreamAccentGold,
                         modifier = Modifier.size(20.dp)
                     )
@@ -349,37 +337,20 @@ fun GoalTrackerCard(latestLog: WeightLog?, profile: UserProfile) {
                     color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
                 )
             } else {
-                // Display custom motivating subtitle
+                val distance = kotlin.math.abs(difference).oneDecimal()
                 val motivationText = when {
-                    difference > 0 -> {
-                        val diffStr = String.format(Locale.getDefault(), "%.1f", difference)
-                        String.format(t("difference_above_target"), diffStr, weightUnit)
-                    }
-                    difference < 0 -> {
-                        val diffStr = String.format(Locale.getDefault(), "%.1f", -difference)
-                        String.format(t("difference_below_target"), diffStr, weightUnit)
-                    }
+                    difference > 0 -> t("difference_above_target").format(distance, weightUnit)
+                    difference < 0 -> t("difference_below_target").format(distance, weightUnit)
                     else -> t("difference_equal_target")
                 }
-
                 Text(
-                    text = HtmlTextParser(motivationText),
+                    text = motivationText,
                     fontSize = 13.sp,
                     color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.8f)
                 )
 
                 Spacer(modifier = Modifier.height(12.dp))
-
-                // Simulated progress bar: normalize base progress starting from 100kg down, or standard ratio
-                // Let's assume progress is (currentWeight / targetWeight) ratio
-                // Ideally, progress bar fills closest to target. Let's do a beautiful bar.
-                val progress = remember(currentWeight, targetWeight) {
-                    val maxPossibleDiff = 20.0
-                    val currentDiff = Math.abs(difference)
-                    if (currentDiff >= maxPossibleDiff) 0.1f
-                    else ((maxPossibleDiff - currentDiff) / maxPossibleDiff).toFloat().coerceIn(0.1f, 1.0f)
-                }
-
+                val progress = goalProgress(startKg ?: currentWeight, currentWeight, targetWeight)
                 LinearProgressIndicator(
                     progress = { progress },
                     modifier = Modifier
@@ -392,13 +363,6 @@ fun GoalTrackerCard(latestLog: WeightLog?, profile: UserProfile) {
             }
         }
     }
-}
-
-// Custom simple parser to italicize or bold items with markdown double asterisks in Text
-@Composable
-fun HtmlTextParser(text: String): String {
-    // Basic clean-up for the model representation
-    return text.replace("**", "")
 }
 
 @Composable
@@ -415,7 +379,7 @@ fun FastLogShortcutBar(
     // Automated default value logic: grab previous weight, or default to 65.0 or raw target weight
     val baseWeightInKg = latestLog?.weightKg ?: profile.targetWeightKg
 
-    val displayBaseWeight = if (isMetric) baseWeightInKg else baseWeightInKg * 2.20462
+    val displayBaseWeight = Measurement.WEIGHT.display(baseWeightInKg, isMetric)
 
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -448,7 +412,7 @@ fun FastLogShortcutBar(
                 listOf(-0.5, -0.1, 0.1, 0.5).forEach { offset ->
                     val sign = if (offset > 0) "+" else ""
                     val targetWeight = displayBaseWeight + offset
-                    val weightInKgToLog = if (isMetric) targetWeight else targetWeight / 2.20462
+                    val weightInKgToLog = Measurement.WEIGHT.metric(targetWeight, isMetric)
 
                     Button(
                         onClick = { onLogInstant(weightInKgToLog) },
@@ -476,8 +440,7 @@ fun FastLogShortcutBar(
             // Pre-fill log equal to base
             Button(
                 onClick = { 
-                    val baseKg = if (isMetric) displayBaseWeight else displayBaseWeight / 2.20462
-                    onLogInstant(baseKg)
+                    onLogInstant(baseWeightInKg)
                 },
                 modifier = Modifier
                     .fillMaxWidth()
@@ -619,166 +582,6 @@ fun AiCoachCard(
                                 Text(t("retry"), fontSize = 12.sp)
                             }
                         }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun LogWeightDialog(
-    latestLog: WeightLog?,
-    profile: UserProfile,
-    onDismiss: () -> Unit,
-    onSave: (Double, String, Long) -> Unit
-) {
-    val isMetric = profile.isMetricUnit
-    val weightUnit = if (isMetric) "kg" else "lb"
-    val t = { key: String -> com.example.ui.components.Localization.get(key, profile.language) }
-
-    // Default pre-fill values based on guidelines
-    val baseWeightInKg = latestLog?.weightKg ?: profile.targetWeightKg
-    val baseWeightDisplay = if (isMetric) baseWeightInKg else baseWeightInKg * 2.20462
-
-    var weightInput by remember { mutableStateOf(String.format(Locale.getDefault(), "%.1f", baseWeightDisplay)) }
-    var noteInput by remember { mutableStateOf("") }
-    var dateInMillis by remember { mutableStateOf(System.currentTimeMillis()) }
-
-    var errorText by remember { mutableStateOf<String?>(null) }
-    val focusManager = LocalFocusManager.current
-
-    Dialog(onDismissRequest = onDismiss) {
-        Card(
-            shape = RoundedCornerShape(28.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp)
-        ) {
-            Column(
-                modifier = Modifier.padding(24.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp)
-            ) {
-                Text(
-                    text = t("dialog_record_title"),
-                    fontSize = 20.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurface
-                )
-
-                val heightUnitStr = if (isMetric) "cm" else "in"
-                val heightValStr = String.format(Locale.getDefault(), "%.1f", if (isMetric) profile.heightCm else profile.heightCm / 2.54)
-                Text(
-                    text = String.format(t("dialog_prefilled_desc"), heightValStr, heightUnitStr),
-                    fontSize = 11.sp,
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
-                )
-
-                // Weight Input Field
-                OutlinedTextField(
-                    value = weightInput,
-                    onValueChange = {
-                        weightInput = it
-                        errorText = null
-                    },
-                    label = { Text("${t("dialog_weight_label")} ($weightUnit)") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    isError = errorText != null,
-                    singleLine = true,
-                    shape = RoundedCornerShape(16.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = MaterialTheme.colorScheme.primary,
-                        unfocusedBorderColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.2f)
-                    ),
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                if (errorText != null) {
-                    Text(text = errorText!!, color = CreamAccentRed, fontSize = 11.sp)
-                }
-
-                // Increments panel inside dialog to satisfy tap-reduction
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    listOf(-0.5, -0.1, 0.1, 0.5).forEach { offset ->
-                        val sign = if (offset > 0) "+" else ""
-                        TextButton(
-                            onClick = {
-                                val curVal = weightInput.toDoubleOrNull() ?: baseWeightDisplay
-                                weightInput = String.format(Locale.getDefault(), "%.1f", curVal + offset)
-                            },
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Text("$sign$offset", fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                        }
-                    }
-                }
-
-                // Note text
-                OutlinedTextField(
-                    value = noteInput,
-                    onValueChange = { noteInput = it },
-                    label = { Text(t("weight_note_field")) },
-                    singleLine = true,
-                    shape = RoundedCornerShape(16.dp),
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = MaterialTheme.colorScheme.primary,
-                        unfocusedBorderColor = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.2f)
-                    ),
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                // Dynamic Date label
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.DateRange,
-                        contentDescription = "日期",
-                        tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.6f),
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    val formattedDateStr = SimpleDateFormat("yyyy/MM/dd HH:mm", Locale.getDefault()).format(Date(dateInMillis))
-                    Text(
-                        text = String.format(t("dialog_date_label"), formattedDateStr),
-                        fontSize = 11.sp,
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
-                    )
-                }
-
-                Spacer(modifier = Modifier.height(8.dp))
-
-                // Actions
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    TextButton(onClick = onDismiss) {
-                        Text(t("cancel"), color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
-                    }
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Button(
-                        onClick = {
-                            val parsedWeight = weightInput.toDoubleOrNull()
-                            if (parsedWeight == null || parsedWeight <= 0) {
-                                errorText = t("please_enter_weight")
-                                return@Button
-                            }
-
-                            // Convert weight back to KG if input was in LBS
-                            val weightInKgToSave = if (isMetric) parsedWeight else parsedWeight / 2.20462
-                            onSave(weightInKgToSave, noteInput, dateInMillis)
-                        },
-                        shape = RoundedCornerShape(14.dp)
-                    ) {
-                        Text(t("dialog_save_btn"))
                     }
                 }
             }

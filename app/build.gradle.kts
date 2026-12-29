@@ -44,7 +44,10 @@ android {
       signingConfig = signingConfigs.getByName("release")
     }
     debug {
-      signingConfig = signingConfigs.getByName("debugConfig")
+      // Keep the project's debug identity when provisioned, otherwise use the SDK default.
+      if (rootProject.file("debug.keystore").isFile) {
+        signingConfig = signingConfigs.getByName("debugConfig")
+      }
     }
   }
   compileOptions {

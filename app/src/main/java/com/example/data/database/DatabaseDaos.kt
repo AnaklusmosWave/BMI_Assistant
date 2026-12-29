@@ -5,14 +5,26 @@ import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface WeightDao {
-    @Query("SELECT * FROM weight_logs ORDER BY timestamp DESC")
+    @Query("SELECT * FROM weight_logs ORDER BY timestamp DESC, id DESC")
     fun getAllLogs(): Flow<List<WeightLog>>
 
-    @Query("SELECT * FROM weight_logs ORDER BY timestamp ASC")
-    fun getAllLogsAscending(): Flow<List<WeightLog>>
+    // Only the latest and starting measurements are needed before the history tab opens.
+    @Query("""
+        SELECT * FROM weight_logs WHERE id IN (
+            (SELECT id FROM weight_logs ORDER BY timestamp DESC, id DESC LIMIT 1),
+            (SELECT id FROM weight_logs ORDER BY timestamp ASC, id ASC LIMIT 1)
+        ) ORDER BY timestamp DESC, id DESC
+    """)
+    fun getDashboardLogs(): Flow<List<WeightLog>>
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Query("SELECT * FROM weight_logs ORDER BY timestamp DESC, id DESC LIMIT :limit")
+    suspend fun getRecentLogs(limit: Int): List<WeightLog>
+
+    @Insert
     suspend fun insertLog(log: WeightLog)
+
+    @Insert
+    suspend fun insertLogs(logs: List<WeightLog>)
 
     @Update
     suspend fun updateLog(log: WeightLog)
@@ -20,14 +32,8 @@ interface WeightDao {
     @Delete
     suspend fun deleteLog(log: WeightLog)
 
-    @Query("DELETE FROM weight_logs WHERE id = :logId")
-    suspend fun deleteLogById(logId: Int)
-
     @Query("DELETE FROM weight_logs")
     suspend fun deleteAllLogs()
-
-    @Query("SELECT * FROM weight_logs ORDER BY timestamp DESC LIMIT 1")
-    suspend fun getLatestLog(): WeightLog?
 }
 
 @Dao

@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -13,6 +14,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -23,32 +25,37 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.database.UserProfile
+import com.example.ui.Measurement
 import com.example.ui.components.Localization
+import com.example.ui.measurementOrNull
+import com.example.ui.oneDecimal
+import com.example.ui.rememberMeasurementInput
 import com.example.ui.theme.*
-import com.example.ui.viewmodel.WeightViewModel
 import java.util.*
 
 @OptIn(ExperimentalAnimationApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun OnboardingScreen(
-    viewModel: WeightViewModel,
-    profile: UserProfile
+    profile: UserProfile,
+    onComplete: (UserProfile, Double) -> Unit
 ) {
     val context = LocalContext.current
 
     // Internal onboarding state variables
-    var currentStep by remember { mutableIntStateOf(0) }
-    var selectedLanguage by remember { mutableStateOf(profile.language) }
-    var isMetric by remember { mutableStateOf(profile.isMetricUnit) }
-    var heightInput by remember { mutableStateOf("") }
-    var weightInput by remember { mutableStateOf("") }
-    var ageInput by remember { mutableStateOf("") }
-    var selectedGender by remember { mutableStateOf("其他") }
-    var targetWeightInput by remember { mutableStateOf("") }
+    var currentStep by rememberSaveable { mutableIntStateOf(0) }
+    var selectedLanguage by rememberSaveable { mutableStateOf(profile.language) }
+    var isMetric by rememberSaveable { mutableStateOf(profile.isMetricUnit) }
+    val height = rememberMeasurementInput(Measurement.HEIGHT, isMetric)
+    val weight = rememberMeasurementInput(Measurement.WEIGHT, isMetric)
+    val target = rememberMeasurementInput(Measurement.WEIGHT, isMetric)
+    var ageInput by rememberSaveable { mutableStateOf("") }
+    var selectedGender by rememberSaveable { mutableStateOf("其他") }
+    val scrollState = key(currentStep) { rememberScrollState() }
+    BackHandler(enabled = currentStep > 0) { currentStep-- }
 
     val t = { key: String -> Localization.get(key, selectedLanguage) }
 
-    val heightUnit = if (isMetric) "cm" else t("unit_inch") ?: "in"
+    val heightUnit = if (isMetric) "cm" else t("unit_inch")
     val weightUnit = if (isMetric) "kg" else "lb"
 
     Scaffold(
@@ -64,7 +71,9 @@ fun OnboardingScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
                 .background(MaterialTheme.colorScheme.background)
-                .verticalScroll(rememberScrollState())
+                .consumeWindowInsets(innerPadding)
+                .imePadding()
+                .verticalScroll(scrollState)
                 .padding(24.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp),
             horizontalAlignment = Alignment.CenterHorizontally
@@ -276,7 +285,7 @@ fun OnboardingScreen(
                                 color = MaterialTheme.colorScheme.onSurface
                             )
 
-                            Divider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
+                            HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
 
                             // Underweight
                             Row(
@@ -411,8 +420,8 @@ fun OnboardingScreen(
                         Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                             // Height field
                             OutlinedTextField(
-                                value = heightInput,
-                                onValueChange = { heightInput = it },
+                                value = height.text,
+                                onValueChange = height.onChange,
                                 label = { Text("${t("height_label")} ($heightUnit)") },
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                                 singleLine = true,
@@ -423,8 +432,8 @@ fun OnboardingScreen(
 
                             // Weight field
                             OutlinedTextField(
-                                value = weightInput,
-                                onValueChange = { weightInput = it },
+                                value = weight.text,
+                                onValueChange = weight.onChange,
                                 label = { Text("${t("onboarding_weight")} ($weightUnit)") },
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                                 singleLine = true,
@@ -505,21 +514,18 @@ fun OnboardingScreen(
 
                         Button(
                             onClick = {
-                                val parsedH = heightInput.toDoubleOrNull()
-                                val parsedW = weightInput.toDoubleOrNull()
                                 val parsedAge = ageInput.toIntOrNull()
 
-                                if (parsedH == null || parsedH <= 0) {
+                                if (height.metricValue == null) {
                                     Toast.makeText(context, t("enter_valid_height"), Toast.LENGTH_SHORT).show()
                                     return@Button
                                 }
-                                if (parsedW == null || parsedW <= 0) {
+                                if (weight.metricValue == null) {
                                     Toast.makeText(context, t("please_enter_weight"), Toast.LENGTH_SHORT).show()
                                     return@Button
                                 }
                                 if (parsedAge == null || parsedAge <= 0) {
-                                    val err = if (selectedLanguage == "en-US") "Please enter valid age!" else "請輸入合法的年齡！"
-                                    Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
+                                    Toast.makeText(context, t("enter_valid_age"), Toast.LENGTH_SHORT).show()
                                     return@Button
                                 }
 
@@ -537,11 +543,8 @@ fun OnboardingScreen(
 
                 3 -> {
                     // Page 4: Diagnosis Result based on height and weight inputs
-                    val parsedH = heightInput.toDoubleOrNull() ?: 170.0
-                    val parsedW = weightInput.toDoubleOrNull() ?: 60.0
-                    val heightInM = (if (isMetric) parsedH else parsedH * 2.54) / 100.0
-                    val weightInKg = if (isMetric) parsedW else parsedW / 2.20462
-                    val finalBmi = if (heightInM > 0) weightInKg / (heightInM * heightInM) else 0.0
+                    val heightInM = requireNotNull(height.metricValue) / 100.0
+                    val finalBmi = requireNotNull(weight.metricValue) / (heightInM * heightInM)
 
                     val (bmiCategory, categoryColor, categoryAdvice) = when {
                         finalBmi < 18.5 -> {
@@ -623,17 +626,17 @@ fun OnboardingScreen(
                                 horizontalArrangement = Arrangement.SpaceAround
                             ) {
                                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                    Text(text = heightInput, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                                    Text(text = height.text, fontSize = 20.sp, fontWeight = FontWeight.Bold)
                                     Text(text = "${t("height_label")} ($heightUnit)", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f))
                                 }
                                 Box(modifier = Modifier.width(1.dp).height(30.dp).background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)))
                                 Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                    Text(text = weightInput, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                                    Text(text = weight.text, fontSize = 20.sp, fontWeight = FontWeight.Bold)
                                     Text(text = "${t("onboarding_weight")} ($weightUnit)", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f))
                                 }
                             }
 
-                            Divider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
+                            HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
 
                             // Large colored BMI gauge
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -698,11 +701,9 @@ fun OnboardingScreen(
 
                         Button(
                             onClick = {
-                                val recHInM = (if (isMetric) parsedH else parsedH * 2.54) / 100.0
-                                val recKg = 22.0 * (recHInM * recHInM)
-                                val recDisplay = if (isMetric) recKg else recKg * 2.20462
-                                if (targetWeightInput.isEmpty()) {
-                                    targetWeightInput = String.format(Locale.getDefault(), "%.1f", recDisplay)
+                                if (target.text.isEmpty()) {
+                                    val recKg = 22.0 * heightInM * heightInM
+                                    target.onChange(Measurement.WEIGHT.display(recKg, isMetric).oneDecimal())
                                 }
                                 currentStep = 4
                             },
@@ -723,14 +724,12 @@ fun OnboardingScreen(
 
                 else -> {
                     // Page 5: Custom target setting
-                    val parsedH = heightInput.toDoubleOrNull() ?: 170.0
-                    val heightInM = (if (isMetric) parsedH else parsedH * 2.54) / 100.0
-                    val parsedW = weightInput.toDoubleOrNull() ?: 60.0
+                    val heightInM = requireNotNull(height.metricValue) / 100.0
 
                     // Recommended weight with BMI of 22
                     val recKg = 22.0 * (heightInM * heightInM)
-                    val recDisplayValue = if (isMetric) recKg else recKg * 2.20462
-                    val recDisplayString = String.format(Locale.getDefault(), "%.1f", recDisplayValue)
+                    val recDisplayValue = Measurement.WEIGHT.display(recKg, isMetric)
+                    val recDisplayString = recDisplayValue.oneDecimal()
 
                     Icon(
                         imageVector = Icons.Default.Star,
@@ -784,8 +783,8 @@ fun OnboardingScreen(
 
                             // Target weight field
                             OutlinedTextField(
-                                value = targetWeightInput,
-                                onValueChange = { targetWeightInput = it },
+                                value = target.text,
+                                onValueChange = target.onChange,
                                 label = { Text(if (selectedLanguage == "en-US") "Target Weight ($weightUnit)" else "目標體重 ($weightUnit)") },
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                                 singleLine = true,
@@ -809,9 +808,9 @@ fun OnboardingScreen(
                                      val prefix = if (offset > 0) "+$offset" else offset.toString()
                                      Button(
                                          onClick = {
-                                             val currentVal = targetWeightInput.toDoubleOrNull() ?: recDisplayValue
+                                             val currentVal = target.text.measurementOrNull() ?: recDisplayValue
                                              val nextVal = (currentVal + offset).coerceAtLeast(10.0)
-                                             targetWeightInput = String.format(Locale.getDefault(), "%.1f", nextVal)
+                                             target.onChange(nextVal.oneDecimal())
                                          },
                                          colors = ButtonDefaults.buttonColors(
                                              containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.1f),
@@ -826,11 +825,9 @@ fun OnboardingScreen(
                              }
 
                              // Dynamic target BMI indicator
-                             val customTargetWeight = targetWeightInput.toDoubleOrNull() ?: recDisplayValue
-                             val customTargetWeightInKg = if (isMetric) customTargetWeight else customTargetWeight / 2.20462
-                             val customTargetBmi = if (heightInM > 0) customTargetWeightInKg / (heightInM * heightInM) else 0.0
+                             val customTargetBmi = target.metricValue?.div(heightInM * heightInM)
 
-                             Divider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
+                             HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
 
                              Row(
                                  modifier = Modifier.fillMaxWidth(),
@@ -844,10 +841,10 @@ fun OnboardingScreen(
                                      color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
                                  )
                                  Text(
-                                     text = String.format(Locale.getDefault(), "%.1f", customTargetBmi),
+                                     text = customTargetBmi?.oneDecimal() ?: "—",
                                      fontSize = 16.sp,
                                      fontWeight = FontWeight.ExtraBold,
-                                     color = if (customTargetBmi >= 18.5 && customTargetBmi < 24.0) CreamAccentGreen else CreamAccentGold
+                                     color = if (customTargetBmi != null && customTargetBmi >= 18.5 && customTargetBmi < 24.0) CreamAccentGreen else CreamAccentGold
                                  )
                              }
                          }
@@ -871,38 +868,22 @@ fun OnboardingScreen(
 
                          Button(
                              onClick = {
-                                 val inputTargetW = targetWeightInput.toDoubleOrNull()
-                                 if (inputTargetW == null || inputTargetW <= 0.0) {
-                                     val err = if (selectedLanguage == "en-US") "Please enter a valid target weight!" else "請輸入有效的目標體重！"
-                                     Toast.makeText(context, err, Toast.LENGTH_SHORT).show()
+                                 if (target.metricValue == null) {
+                                     Toast.makeText(context, t("enter_valid_target_weight"), Toast.LENGTH_SHORT).show()
                                      return@Button
                                  }
 
-                                 val heightInCm = if (isMetric) parsedH else parsedH * 2.54
-                                 val weightInKg = if (isMetric) parsedW else parsedW / 2.20462
-                                 val targetWeightInKg = if (isMetric) inputTargetW else inputTargetW / 2.22462
-                                 val ageVal = ageInput.toIntOrNull() ?: 25
-
-                                 // 1. Record initial weigh log
-                                 viewModel.logWeight(
-                                     weight = weightInKg,
-                                     note = if (selectedLanguage == "en-US") "Initial Setup Weight" else "初始建檔體重紀錄",
-                                     timestamp = System.currentTimeMillis()
-                                 )
-
-                                 // 2. Save profile settings with target weight
-                                 viewModel.updateProfile(
-                                     heightCm = heightInCm,
-                                     targetWeightKg = targetWeightInKg,
-                                     isMetric = isMetric,
-                                     reminderEnabled = profile.reminderEnabled,
-                                     reminderHour = profile.reminderHour,
-                                     reminderMinute = profile.reminderMinute,
-                                     reminderFrequency = profile.reminderFrequency,
-                                     language = selectedLanguage,
-                                     age = ageVal,
-                                     gender = selectedGender,
-                                     isOnboarded = true
+                                 onComplete(
+                                     profile.copy(
+                                         heightCm = requireNotNull(height.metricValue),
+                                         targetWeightKg = target.metricValue,
+                                         isMetricUnit = isMetric,
+                                         language = selectedLanguage,
+                                         age = ageInput.toInt(),
+                                         gender = selectedGender,
+                                         isOnboarded = true
+                                     ),
+                                     requireNotNull(weight.metricValue)
                                  )
 
                                  val successToast = if (selectedLanguage == "en-US") "Welcome to your health and BMI tracking journey!" else "成功建檔！開啟您的健康與體態管理之旅！"

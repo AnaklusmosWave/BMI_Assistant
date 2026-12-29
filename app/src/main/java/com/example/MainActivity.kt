@@ -1,6 +1,5 @@
 package com.example
 
-import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -13,8 +12,9 @@ import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -22,13 +22,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.HistoryScreen
+import com.example.ui.screens.OnboardingScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.theme.MyApplicationTheme
 import com.example.ui.viewmodel.WeightViewModel
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.ui.input.pointer.pointerInput
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.delay
 
 enum class MainTab {
     DASHBOARD, HISTORY, SETTINGS
@@ -37,12 +34,6 @@ enum class MainTab {
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        
-        // Request Post Notifications permission on Android 13+ (API 33+)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 101)
-        }
-
         enableEdgeToEdge()
         setContent {
             MyApplicationTheme {
@@ -56,17 +47,7 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun BmiAppMainContainer() {
     val viewModel: WeightViewModel = viewModel()
-    val profileOpt by viewModel.userProfile.collectAsStateWithLifecycle()
-    val logs by viewModel.allLogs.collectAsStateWithLifecycle()
-
-    var activeTab by remember { mutableStateOf(MainTab.DASHBOARD) }
-    var isDevModeUnlockedThisSession by remember { mutableStateOf(false) }
-    var settingsClickCount by remember { mutableStateOf(0) }
-    var lastSettingsClickTime by remember { mutableStateOf(0L) }
-    val coroutineScope = rememberCoroutineScope()
-    val context = androidx.compose.ui.platform.LocalContext.current
-
-    val profile = profileOpt
+    val profile = viewModel.userProfile.collectAsStateWithLifecycle().value
     if (profile == null) {
         Box(
             modifier = Modifier
@@ -76,14 +57,17 @@ fun BmiAppMainContainer() {
         ) {
             CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
         }
+    } else if (!profile.isOnboarded) {
+        OnboardingScreen(profile, onComplete = viewModel::completeOnboarding)
     } else {
-        if (!profile.isOnboarded) {
-            com.example.ui.screens.OnboardingScreen(
-                viewModel = viewModel,
-                profile = profile
-            )
-        } else {
-            Scaffold(
+        var activeTab by rememberSaveable { mutableStateOf(MainTab.DASHBOARD) }
+        val tabStates = rememberSaveableStateHolder()
+        var isDevModeUnlockedThisSession by rememberSaveable { mutableStateOf(false) }
+        var settingsClickCount by remember { mutableIntStateOf(0) }
+        var lastSettingsClickTime by remember { mutableLongStateOf(0L) }
+        val context = androidx.compose.ui.platform.LocalContext.current
+
+        Scaffold(
             modifier = Modifier.fillMaxSize(),
             topBar = {
                 CenterAlignedTopAppBar(
@@ -107,14 +91,13 @@ fun BmiAppMainContainer() {
             bottomBar = {
                 NavigationBar(
                     containerColor = MaterialTheme.colorScheme.surfaceVariant,
-                    contentColor = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.windowInsetsPadding(WindowInsets.navigationBars)
+                    contentColor = MaterialTheme.colorScheme.onSurface
                 ) {
                     NavigationBarItem(
                         selected = activeTab == MainTab.DASHBOARD,
                         onClick = { activeTab = MainTab.DASHBOARD },
                         label = { Text(com.example.ui.components.Localization.get("home", profile.language), fontSize = 11.sp, fontWeight = FontWeight.Bold) },
-                        icon = { Icon(imageVector = Icons.Default.Home, contentDescription = com.example.ui.components.Localization.get("home", profile.language)) },
+                        icon = { Icon(imageVector = Icons.Default.Home, contentDescription = null) },
                         colors = NavigationBarItemDefaults.colors(
                             selectedIconColor = MaterialTheme.colorScheme.onPrimary,
                             selectedTextColor = MaterialTheme.colorScheme.primary,
@@ -126,7 +109,7 @@ fun BmiAppMainContainer() {
                         selected = activeTab == MainTab.HISTORY,
                         onClick = { activeTab = MainTab.HISTORY },
                         label = { Text(com.example.ui.components.Localization.get("history", profile.language), fontSize = 11.sp, fontWeight = FontWeight.Bold) },
-                        icon = { Icon(imageVector = Icons.Default.List, contentDescription = com.example.ui.components.Localization.get("history", profile.language)) },
+                        icon = { Icon(imageVector = Icons.Default.List, contentDescription = null) },
                         colors = NavigationBarItemDefaults.colors(
                             selectedIconColor = MaterialTheme.colorScheme.onPrimary,
                             selectedTextColor = MaterialTheme.colorScheme.primary,
@@ -154,7 +137,7 @@ fun BmiAppMainContainer() {
                             }
                         },
                         label = { Text(com.example.ui.components.Localization.get("settings", profile.language), fontSize = 11.sp, fontWeight = FontWeight.Bold) },
-                        icon = { Icon(imageVector = Icons.Default.Settings, contentDescription = com.example.ui.components.Localization.get("settings", profile.language)) },
+                        icon = { Icon(imageVector = Icons.Default.Settings, contentDescription = null) },
                         colors = NavigationBarItemDefaults.colors(
                             selectedIconColor = MaterialTheme.colorScheme.onPrimary,
                             selectedTextColor = MaterialTheme.colorScheme.primary,
@@ -171,24 +154,18 @@ fun BmiAppMainContainer() {
                     .padding(innerPadding)
                     .background(MaterialTheme.colorScheme.background)
             ) {
-                when (activeTab) {
-                    MainTab.DASHBOARD -> {
-                        DashboardScreen(
-                            viewModel = viewModel,
-                            profile = profile,
-                            logs = logs,
-                            onNavigateToHistory = { activeTab = MainTab.HISTORY }
+                tabStates.SaveableStateProvider(activeTab.name) {
+                    when (activeTab) {
+                        MainTab.DASHBOARD -> DashboardScreen(
+                            profile, viewModel.dashboardLogs.collectAsStateWithLifecycle().value,
+                            onSaveLog = viewModel::saveLog
                         )
-                    }
-                    MainTab.HISTORY -> {
-                        HistoryScreen(
-                            viewModel = viewModel,
-                            profile = profile,
-                            logs = logs
+                        MainTab.HISTORY -> HistoryScreen(
+                            profile, viewModel.allLogs.collectAsStateWithLifecycle().value,
+                            onSaveLog = viewModel::saveLog,
+                            onDeleteLog = viewModel::deleteLog
                         )
-                    }
-                    MainTab.SETTINGS -> {
-                        SettingsScreen(
+                        MainTab.SETTINGS -> SettingsScreen(
                             viewModel = viewModel,
                             profile = profile,
                             isDevModeUnlockedThisSession = isDevModeUnlockedThisSession
@@ -198,5 +175,4 @@ fun BmiAppMainContainer() {
             }
         }
     }
-}
 }

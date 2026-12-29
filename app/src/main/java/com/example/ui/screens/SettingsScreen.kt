@@ -1,17 +1,25 @@
 package com.example.ui.screens
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -22,10 +30,19 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.database.UserProfile
+import com.example.ui.Measurement
 import com.example.ui.components.Localization
+import com.example.ui.oneDecimal
+import com.example.ui.rememberMeasurementInput
 import com.example.ui.theme.*
 import com.example.ui.viewmodel.WeightViewModel
 import java.util.*
+
+private enum class DataAction(val warning: String) {
+    REPLACE("replace_logs_warning"),
+    CLEAR("clear_logs_warning"),
+    RESET("reset_profile_warning")
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -36,159 +53,105 @@ fun SettingsScreen(
 ) {
     val context = LocalContext.current
 
-    // State to track if user actually touched any setting, to prevent side save button from appearing on first screen enter
-    var userMadeChanges by remember { mutableStateOf(false) }
-
-    // Local states initialized with DB values of user profile
-    var selectedLanguage by remember(profile) { mutableStateOf(profile.language) }
-    var weekStartDay by remember(profile) { mutableStateOf(profile.weekStartDay) }
-    var dateFormatPattern by remember(profile) { 
-        mutableStateOf(if (profile.dateFormatPattern == "DEFAULT") "yyyy/MM/dd" else profile.dateFormatPattern) 
-    }
-    var itemsPerPage by remember(profile) { mutableStateOf(profile.itemsPerPage) }
-    
-    // Localization helper
+    var selectedLanguage by rememberSaveable(profile) { mutableStateOf(profile.language) }
     val t = { key: String -> Localization.get(key, selectedLanguage) }
-
-    var heightInput by remember(profile) { 
-        val h = if (profile.isMetricUnit) profile.heightCm else profile.heightCm / 2.54
-        mutableStateOf(String.format(Locale.getDefault(), "%.1f", h)) 
-    }
-    
-    var targetWeightInput by remember(profile) { 
-        val w = if (profile.isMetricUnit) profile.targetWeightKg else profile.targetWeightKg * 2.20462
-        mutableStateOf(String.format(Locale.getDefault(), "%.1f", w)) 
-    }
-
-    var isMetric by remember(profile) { mutableStateOf(profile.isMetricUnit) }
-    var ageInput by remember(profile) { mutableStateOf(profile.age.toString()) }
-    var selectedGender by remember(profile) { mutableStateOf(profile.gender) }
-    
-    var reminderEnabled by remember(profile) { mutableStateOf(profile.reminderEnabled) }
-    var reminderHour by remember(profile) { mutableStateOf(profile.reminderHour) }
-    var reminderMinute by remember(profile) { mutableStateOf(profile.reminderMinute) }
-
-    // Parse the legacy/comma-separated days from profile.reminderFrequency
-    val initialDays = remember(profile.reminderFrequency) {
-        val freq = profile.reminderFrequency
-        val set = mutableSetOf<String>()
-        when (freq) {
-            "每日", "Daily" -> {
-                set.addAll(listOf("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"))
-            }
-            "週一至週五", "Mon to Fri" -> {
-                set.addAll(listOf("Mon", "Tue", "Wed", "Thu", "Fri"))
-            }
-            "每週", "Weekly" -> {
-                set.add("Mon")
-            }
-            else -> {
-                if (freq.isNotEmpty()) {
-                    freq.split(",").map { it.trim() }.forEach {
-                        if (it.isNotEmpty()) set.add(it)
-                    }
-                }
-            }
-        }
-        if (set.isEmpty()) {
-            set.addAll(listOf("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")) // default fallback
-        }
-        set
-    }
-
-    // 7 checkboxes states (stored in a snapshotStateList)
-    val selectedDays = remember(initialDays) { 
-        androidx.compose.runtime.mutableStateListOf<String>().apply { 
-            addAll(initialDays) 
-        } 
-    }
-
-    val daysList = listOf("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
-    
-    // Derived current reminderFrequency string
-    val currentReminderFrequency = remember(selectedDays.toList()) {
-        daysList.filter { selectedDays.contains(it) }.joinToString(",")
-    }
-
-    // Developer Mode Switch State
-    var isDeveloperMode by remember(profile) { mutableStateOf(profile.isDeveloperMode) }
-
-    // Dropdown selectors states
+    var weekStartDay by rememberSaveable(profile) { mutableIntStateOf(profile.weekStartDay) }
+    var dateFormatPattern by rememberSaveable(profile) { mutableStateOf(profile.dateFormatPattern) }
+    var itemsPerPage by rememberSaveable(profile) { mutableIntStateOf(profile.itemsPerPage) }
+    var isMetric by rememberSaveable(profile) { mutableStateOf(profile.isMetricUnit) }
+    val height = rememberMeasurementInput(Measurement.HEIGHT, isMetric, profile.heightCm)
+    val target = rememberMeasurementInput(Measurement.WEIGHT, isMetric, profile.targetWeightKg)
+    var ageInput by rememberSaveable(profile) { mutableStateOf(profile.age.toString()) }
+    var selectedGender by rememberSaveable(profile) { mutableStateOf(profile.gender) }
+    var reminderEnabled by rememberSaveable(profile) { mutableStateOf(profile.reminderEnabled) }
+    var reminderHour by rememberSaveable(profile) { mutableIntStateOf(profile.reminderHour) }
+    var reminderMinute by rememberSaveable(profile) { mutableIntStateOf(profile.reminderMinute) }
+    var isDeveloperMode by rememberSaveable(profile) { mutableStateOf(profile.isDeveloperMode) }
     var showHourDropdown by remember { mutableStateOf(false) }
     var showMinDropdown by remember { mutableStateOf(false) }
+    var pendingAction by remember { mutableStateOf<DataAction?>(null) }
 
-    val heightUnit = if (isMetric) "cm" else t("imperial_opt").substringAfter("(").substringBefore("/").trim()
-    val weightUnit = if (isMetric) "kg" else t("imperial_opt").substringAfter("/").substringBefore(")").trim()
-
-    // Determine if setting form has un-saved changed state against db entity
-    val hasChanges = remember(
-        selectedLanguage, isMetric, ageInput, selectedGender,
-        reminderEnabled, reminderHour, reminderMinute, currentReminderFrequency,
-        heightInput, targetWeightInput, isDeveloperMode, weekStartDay, dateFormatPattern, itemsPerPage, profile
-    ) {
-        val originalH = if (profile.isMetricUnit) profile.heightCm else profile.heightCm / 2.54
-        val originalW = if (profile.isMetricUnit) profile.targetWeightKg else profile.targetWeightKg * 2.20462
-        
-        val currentH = heightInput.toDoubleOrNull() ?: 0.0
-        val currentW = targetWeightInput.toDoubleOrNull() ?: 0.0
-
-        val hChanged = Math.abs(currentH - originalH) > 0.05
-        val wChanged = Math.abs(currentW - originalW) > 0.05
-
-        selectedLanguage != profile.language ||
-        isMetric != profile.isMetricUnit ||
-        ageInput != profile.age.toString() ||
-        selectedGender != profile.gender ||
-        reminderEnabled != profile.reminderEnabled ||
-        reminderHour != profile.reminderHour ||
-        reminderMinute != profile.reminderMinute ||
-        currentReminderFrequency != profile.reminderFrequency ||
-        isDeveloperMode != profile.isDeveloperMode ||
-        weekStartDay != profile.weekStartDay ||
-        dateFormatPattern != profile.dateFormatPattern ||
-        itemsPerPage != profile.itemsPerPage ||
-        hChanged || wChanged
+    val notificationPermission = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        reminderEnabled = granted
+        if (!granted) Toast.makeText(context, t("notification_denied"), Toast.LENGTH_LONG).show()
     }
 
-    // Consolidated save settings routine
-    val saveSettings = {
-        val parsedH = heightInput.toDoubleOrNull()
-        val parsedW = targetWeightInput.toDoubleOrNull()
-        val parsedAge = ageInput.toIntOrNull()
-
-        if (parsedH == null || parsedH <= 0) {
-            Toast.makeText(context, t("enter_valid_height"), Toast.LENGTH_SHORT).show()
-        } else if (parsedW == null || parsedW <= 0) {
-            Toast.makeText(context, t("enter_valid_target_weight"), Toast.LENGTH_SHORT).show()
-        } else if (parsedAge == null || parsedAge <= 0) {
-            val ageErr = if (selectedLanguage == "en-US") "Please enter a valid age!" else "請填寫合規真實年齡！"
-            Toast.makeText(context, ageErr, Toast.LENGTH_SHORT).show()
-        } else {
-            // Convert Imperial inputs BACK to Standard KG/CM internally for storage
-            val heightInCmToSave = if (isMetric) parsedH else parsedH * 2.54
-            val weightInKgToSave = if (isMetric) parsedW else parsedW / 2.20462
-
-            viewModel.updateProfile(
-                heightCm = heightInCmToSave,
-                targetWeightKg = weightInKgToSave,
-                isMetric = isMetric,
-                reminderEnabled = reminderEnabled,
-                reminderHour = reminderHour,
-                reminderMinute = reminderMinute,
-                reminderFrequency = currentReminderFrequency,
-                language = selectedLanguage,
-                age = parsedAge,
-                gender = selectedGender,
-                isOnboarded = profile.isOnboarded,
-                isDeveloperMode = isDeveloperMode,
-                weekStartDay = weekStartDay,
-                dateFormatPattern = dateFormatPattern,
-                itemsPerPage = itemsPerPage
-            )
-
-            userMadeChanges = false
-            Toast.makeText(context, t("save_success_toast"), Toast.LENGTH_SHORT).show()
+    val daysOfWeek = remember { listOf("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun") }
+    val initialDays = remember(profile.reminderFrequency) {
+        when (val frequency = profile.reminderFrequency) {
+            "週一至週五", "Mon to Fri" -> daysOfWeek.take(5)
+            "每週", "Weekly" -> listOf("Mon")
+            else -> {
+                val names = frequency.split(',').map { it.trim() }
+                daysOfWeek.filter { it in names }.ifEmpty { daysOfWeek }
+            }
         }
+    }
+    var selectedDays by rememberSaveable(profile) { mutableStateOf(initialDays) }
+    val heightUnit = if (isMetric) "cm" else t("unit_inch")
+    val weightUnit = if (isMetric) "kg" else "lb"
+    val age = ageInput.toIntOrNull()?.takeIf { it > 0 }
+    val editedProfile = profile.copy(
+        heightCm = height.metricValue ?: profile.heightCm,
+        targetWeightKg = target.metricValue ?: profile.targetWeightKg,
+        isMetricUnit = isMetric,
+        reminderEnabled = reminderEnabled,
+        reminderHour = reminderHour,
+        reminderMinute = reminderMinute,
+        reminderFrequency = if (selectedDays == initialDays) profile.reminderFrequency else selectedDays.joinToString(","),
+        language = selectedLanguage,
+        age = age ?: profile.age,
+        gender = selectedGender,
+        isDeveloperMode = isDeveloperMode,
+        weekStartDay = weekStartDay,
+        dateFormatPattern = dateFormatPattern,
+        itemsPerPage = itemsPerPage
+    )
+    val validationError = when {
+        height.metricValue == null -> t("enter_valid_height")
+        target.metricValue == null -> t("enter_valid_target_weight")
+        age == null -> t("enter_valid_age")
+        else -> null
+    }
+    val hasChanges = validationError != null || editedProfile != profile
+
+    fun saveSettings(restartIntro: Boolean = false) {
+        if (validationError != null) {
+            Toast.makeText(context, validationError, Toast.LENGTH_SHORT).show()
+            return
+        }
+        viewModel.updateProfile(editedProfile.copy(isOnboarded = !restartIntro))
+        if (!restartIntro) Toast.makeText(context, t("save_success_toast"), Toast.LENGTH_SHORT).show()
+    }
+
+    pendingAction?.let { action ->
+        AlertDialog(
+            onDismissRequest = { pendingAction = null },
+            title = { Text(t("developer_mode_title")) },
+            text = { Text(t(action.warning)) },
+            dismissButton = { TextButton(onClick = { pendingAction = null }) { Text(t("cancel")) } },
+            confirmButton = {
+                Button(
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    onClick = {
+                        pendingAction = null
+                        when (action) {
+                            DataAction.REPLACE -> viewModel.generateRandomTestData {
+                                Toast.makeText(context, t("random_data_success"), Toast.LENGTH_LONG).show()
+                            }
+                            DataAction.CLEAR -> viewModel.deleteAllData {
+                                Toast.makeText(context, t("logs_cleared"), Toast.LENGTH_SHORT).show()
+                            }
+                            DataAction.RESET -> viewModel.resetProfileAndRestart {
+                                Toast.makeText(context, t("profile_reset"), Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    }
+                ) { Text(t("confirm_action")) }
+            }
+        )
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -252,7 +215,7 @@ fun SettingsScreen(
                             val label = if (langOpt == "zh-TW") "繁體中文" else "English (USA)"
                             val isSelected = selectedLanguage == langOpt
                             Button(
-                                onClick = { selectedLanguage = langOpt; userMadeChanges = true },
+                                onClick = { selectedLanguage = langOpt },
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = if (isSelected) MaterialTheme.colorScheme.primary else Color.Transparent,
                                     contentColor = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
@@ -312,22 +275,7 @@ fun SettingsScreen(
                             val label = if (metricOption) t("metric_opt") else t("imperial_opt")
                             val isSelected = isMetric == metricOption
                             Button(
-                                onClick = { 
-                                    val currentH = heightInput.toDoubleOrNull() ?: profile.heightCm
-                                    val currentW = targetWeightInput.toDoubleOrNull() ?: profile.targetWeightKg
-
-                                    if (metricOption && !isMetric) {
-                                        // Imperial -> Metric conversion
-                                        heightInput = String.format(Locale.getDefault(), "%.1f", currentH * 2.54)
-                                        targetWeightInput = String.format(Locale.getDefault(), "%.1f", currentW / 2.20462)
-                                    } else if (!metricOption && isMetric) {
-                                        // Metric -> Imperial conversion
-                                        heightInput = String.format(Locale.getDefault(), "%.1f", currentH / 2.54)
-                                        targetWeightInput = String.format(Locale.getDefault(), "%.1f", currentW * 2.20462)
-                                    }
-                                    isMetric = metricOption 
-                                    userMadeChanges = true
-                                },
+                                onClick = { isMetric = metricOption },
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = if (isSelected) MaterialTheme.colorScheme.primary else Color.Transparent,
                                     contentColor = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
@@ -372,8 +320,8 @@ fun SettingsScreen(
 
                     // Height Input field
                     OutlinedTextField(
-                        value = heightInput,
-                        onValueChange = { heightInput = it; userMadeChanges = true },
+                        value = height.text,
+                        onValueChange = height.onChange,
                         label = { Text("${t("height_label")} ($heightUnit)") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         singleLine = true,
@@ -389,7 +337,7 @@ fun SettingsScreen(
                     // Age Input
                     OutlinedTextField(
                         value = ageInput,
-                        onValueChange = { ageInput = it; userMadeChanges = true },
+                        onValueChange = { ageInput = it },
                         label = { Text(t("onboarding_age")) },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         singleLine = true,
@@ -428,7 +376,7 @@ fun SettingsScreen(
                                 }
                                 val isSelected = selectedGender == genderOpt
                                 Button(
-                                    onClick = { selectedGender = genderOpt; userMadeChanges = true },
+                                    onClick = { selectedGender = genderOpt },
                                     colors = ButtonDefaults.buttonColors(
                                         containerColor = if (isSelected) MaterialTheme.colorScheme.primary else Color.Transparent,
                                         contentColor = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
@@ -474,8 +422,8 @@ fun SettingsScreen(
 
                     // Target Weight Input
                     OutlinedTextField(
-                        value = targetWeightInput,
-                        onValueChange = { targetWeightInput = it; userMadeChanges = true },
+                        value = target.text,
+                        onValueChange = target.onChange,
                         label = { Text("${t("target_weight_label")} ($weightUnit)") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         singleLine = true,
@@ -488,19 +436,12 @@ fun SettingsScreen(
                         modifier = Modifier.fillMaxWidth()
                     )
 
-                    // Dynamic standard target recommendation (BMI of 22)
-                    val parsedCurrentH = heightInput.toDoubleOrNull() ?: profile.heightCm
-                    val standardHeightInM = (if (isMetric) parsedCurrentH else parsedCurrentH * 2.54) / 100.0
-                    val recommendedStandardKg = 22.0 * (standardHeightInM * standardHeightInM)
-                    val recommendedStandardDisplay = if (isMetric) recommendedStandardKg else recommendedStandardKg * 2.20462
-                    val recommendedStandardDisplayString = String.format(Locale.getDefault(), "%.1f", recommendedStandardDisplay)
+                    val targetBmiResult = height.metricValue?.let { cm ->
+                        val meters = cm / 100.0
+                        target.metricValue?.div(meters * meters)
+                    }
 
-                    // Live target BMI calculation
-                    val inputTargetW = targetWeightInput.toDoubleOrNull() ?: 60.0
-                    val targetWInKg = if (isMetric) inputTargetW else inputTargetW / 2.22462
-                    val targetBmiResult = if (standardHeightInM > 0) targetWInKg / (standardHeightInM * standardHeightInM) else 0.0
-
-                    Divider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
+                    HorizontalDivider(color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f))
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -514,10 +455,10 @@ fun SettingsScreen(
                             color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
                         )
                         Text(
-                            text = String.format(Locale.getDefault(), "%.1f", targetBmiResult),
+                            text = targetBmiResult?.oneDecimal() ?: "—",
                             fontSize = 16.sp,
                             fontWeight = FontWeight.ExtraBold,
-                            color = if (targetBmiResult >= 18.5 && targetBmiResult < 24.0) CreamAccentGreen else CreamAccentGold
+                            color = if (targetBmiResult != null && targetBmiResult >= 18.5 && targetBmiResult < 24.0) CreamAccentGreen else CreamAccentGold
                         )
                     }
                 }
@@ -570,7 +511,7 @@ fun SettingsScreen(
                                 val label = if (dayOpt == 2) t("week_monday") else t("week_sunday")
                                 val isSelected = weekStartDay == dayOpt
                                 Button(
-                                    onClick = { weekStartDay = dayOpt; userMadeChanges = true },
+                                    onClick = { weekStartDay = dayOpt },
                                     colors = ButtonDefaults.buttonColors(
                                         containerColor = if (isSelected) MaterialTheme.colorScheme.primary else Color.Transparent,
                                         contentColor = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
@@ -605,15 +546,16 @@ fun SettingsScreen(
                                 )
                                 .padding(4.dp)
                         ) {
-                            listOf("yyyy/MM/dd", "MM/dd/yyyy", "dd/MM/yyyy").forEach { patternOpt ->
+                            listOf("DEFAULT", "yyyy/MM/dd", "MM/dd/yyyy", "dd/MM/yyyy").forEach { patternOpt ->
                                 val label = when (patternOpt) {
+                                    "DEFAULT" -> if (selectedLanguage == "en-US") "Auto" else "預設"
                                     "yyyy/MM/dd" -> "Y/M/D"
                                     "MM/dd/yyyy" -> "M/D/Y"
                                     else -> "D/M/Y"
                                 }
                                 val isSelected = dateFormatPattern == patternOpt
                                 Button(
-                                    onClick = { dateFormatPattern = patternOpt; userMadeChanges = true },
+                                    onClick = { dateFormatPattern = patternOpt },
                                     colors = ButtonDefaults.buttonColors(
                                         containerColor = if (isSelected) MaterialTheme.colorScheme.primary else Color.Transparent,
                                         contentColor = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
@@ -657,7 +599,7 @@ fun SettingsScreen(
                                 val label = if (selectedLanguage == "en-US") "$countOpt logs" else "${countOpt} 筆"
                                 val isSelected = itemsPerPage == countOpt
                                 Button(
-                                    onClick = { itemsPerPage = countOpt; userMadeChanges = true },
+                                    onClick = { itemsPerPage = countOpt },
                                     colors = ButtonDefaults.buttonColors(
                                         containerColor = if (isSelected) MaterialTheme.colorScheme.primary else Color.Transparent,
                                         contentColor = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
@@ -712,7 +654,15 @@ fun SettingsScreen(
 
                         Switch(
                             checked = reminderEnabled,
-                            onCheckedChange = { reminderEnabled = it; userMadeChanges = true },
+                            onCheckedChange = { enabled ->
+                                if (enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                    context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+                                ) {
+                                    notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                } else {
+                                    reminderEnabled = enabled
+                                }
+                            },
                             colors = SwitchDefaults.colors(
                                 checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
                                 checkedTrackColor = MaterialTheme.colorScheme.primary
@@ -761,7 +711,6 @@ fun SettingsScreen(
                                             onClick = {
                                                 reminderHour = hour
                                                 showHourDropdown = false
-                                                userMadeChanges = true
                                             }
                                         )
                                     }
@@ -802,7 +751,6 @@ fun SettingsScreen(
                                             onClick = {
                                                 reminderMinute = minute
                                                 showMinDropdown = false
-                                                userMadeChanges = true
                                             }
                                         )
                                     }
@@ -831,7 +779,6 @@ fun SettingsScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            val daysOfWeek = listOf("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
                             daysOfWeek.forEach { day ->
                                 val isDaySelected = selectedDays.contains(day)
                                 val dayLabel = when (day) {
@@ -847,16 +794,11 @@ fun SettingsScreen(
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                     modifier = Modifier
                                         .weight(1f)
-                                        .clickable {
-                                            userMadeChanges = true
-                                            if (isDaySelected) {
-                                                if (selectedDays.size > 1) {
-                                                    selectedDays.remove(day)
-                                                } else {
-                                                    Toast.makeText(context, if (selectedLanguage == "en-US") "Please select at least one day!" else "請至少選擇一天！", Toast.LENGTH_SHORT).show()
-                                                }
+                                        .toggleable(value = isDaySelected, role = Role.Checkbox) { checked ->
+                                            if (!checked && selectedDays.size == 1) {
+                                                Toast.makeText(context, t("select_day"), Toast.LENGTH_SHORT).show()
                                             } else {
-                                                selectedDays.add(day)
+                                                selectedDays = daysOfWeek.filter { if (it == day) checked else it in selectedDays }
                                             }
                                         }
                                         .padding(vertical = 4.dp)
@@ -870,18 +812,7 @@ fun SettingsScreen(
                                     Spacer(modifier = Modifier.height(4.dp))
                                     Checkbox(
                                         checked = isDaySelected,
-                                        onCheckedChange = { checked ->
-                                            userMadeChanges = true
-                                            if (checked) {
-                                                selectedDays.add(day)
-                                            } else {
-                                                if (selectedDays.size > 1) {
-                                                    selectedDays.remove(day)
-                                                } else {
-                                                    Toast.makeText(context, if (selectedLanguage == "en-US") "Please select at least one day!" else "請至少選擇一天！", Toast.LENGTH_SHORT).show()
-                                                }
-                                            }
-                                        },
+                                        onCheckedChange = null,
                                         colors = CheckboxDefaults.colors(
                                             checkedColor = MaterialTheme.colorScheme.primary
                                         ),
@@ -934,7 +865,7 @@ fun SettingsScreen(
 
                             Switch(
                                 checked = isDeveloperMode,
-                                onCheckedChange = { isDeveloperMode = it; userMadeChanges = true },
+                                onCheckedChange = { isDeveloperMode = it },
                                 colors = SwitchDefaults.colors(
                                     checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
                                     checkedTrackColor = MaterialTheme.colorScheme.primary
@@ -951,24 +882,7 @@ fun SettingsScreen(
                         Column {
                             Spacer(modifier = Modifier.height(14.dp))
                             Button(
-                                onClick = {
-                                    // Instantly update database and let the app stream Onboarding Screen
-                                    viewModel.updateProfile(
-                                        heightCm = if (isMetric) (heightInput.toDoubleOrNull() ?: profile.heightCm) else (heightInput.toDoubleOrNull() ?: (profile.heightCm / 2.54)) * 2.54,
-                                        targetWeightKg = if (isMetric) (targetWeightInput.toDoubleOrNull() ?: profile.targetWeightKg) else (targetWeightInput.toDoubleOrNull() ?: (profile.targetWeightKg * 2.20462)) / 2.20462,
-                                        isMetric = isMetric,
-                                        reminderEnabled = reminderEnabled,
-                                        reminderHour = reminderHour,
-                                        reminderMinute = reminderMinute,
-                                        reminderFrequency = currentReminderFrequency,
-                                        language = selectedLanguage,
-                                        age = ageInput.toIntOrNull() ?: profile.age,
-                                        gender = selectedGender,
-                                        isOnboarded = false, // TRIGGER ONBOARDED TO FALSE TO RESET IT FOR TESTING
-                                        isDeveloperMode = true
-                                    )
-                                    Toast.makeText(context, if (selectedLanguage == "en-US") "Launching initial Onboarding introduction..." else "正在啟動初始功能導航體驗...", Toast.LENGTH_LONG).show()
-                                },
+                                onClick = { saveSettings(restartIntro = true) },
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .height(44.dp),
@@ -996,11 +910,7 @@ fun SettingsScreen(
                             Spacer(modifier = Modifier.height(10.dp))
 
                             Button(
-                                onClick = {
-                                    viewModel.generateRandomTestData {
-                                        Toast.makeText(context, t("random_data_success"), Toast.LENGTH_LONG).show()
-                                    }
-                                },
+                                onClick = { pendingAction = DataAction.REPLACE },
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .height(44.dp),
@@ -1028,11 +938,7 @@ fun SettingsScreen(
                             Spacer(modifier = Modifier.height(10.dp))
 
                             Button(
-                                onClick = {
-                                    viewModel.deleteAllData {
-                                        Toast.makeText(context, if (selectedLanguage == "en-US") "Cleared all weight records!" else "已成功刪除所有量測歷史紀錄！", Toast.LENGTH_LONG).show()
-                                    }
-                                },
+                                onClick = { pendingAction = DataAction.CLEAR },
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .height(44.dp),
@@ -1060,11 +966,7 @@ fun SettingsScreen(
                             Spacer(modifier = Modifier.height(10.dp))
 
                             Button(
-                                onClick = {
-                                    viewModel.resetProfileAndRestart {
-                                        Toast.makeText(context, if (selectedLanguage == "en-US") "Wiped all profile and weight records! Starting onboarding fresh..." else "已完全自資料庫清除所有量歷程與設定！重啟新手功能導流體驗...", Toast.LENGTH_LONG).show()
-                                    }
-                                },
+                                onClick = { pendingAction = DataAction.RESET },
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .height(44.dp),
@@ -1115,7 +1017,7 @@ fun SettingsScreen(
 
     // Animated Vertical Save Button centered vertically on the extreme right
     androidx.compose.animation.AnimatedVisibility(
-        visible = hasChanges && userMadeChanges,
+        visible = hasChanges,
         enter = slideInHorizontally(initialOffsetX = { it }) + fadeIn(),
         exit = slideOutHorizontally(targetOffsetX = { it }) + fadeOut(),
         modifier = Modifier
